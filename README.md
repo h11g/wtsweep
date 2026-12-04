@@ -168,6 +168,8 @@ wtsweep config set defaultTrash true
 ## Development
 
 ```bash
+bun install            # Install dev dependencies (TypeScript + type definitions)
+bun run typecheck      # Type-check src/ and tests/
 bun test               # Run test suite
 bun run build          # Build Node-compatible bundle (dist/cli.js)
 bun run build:bin      # Compile standalone binary (dist/wtsweep)
