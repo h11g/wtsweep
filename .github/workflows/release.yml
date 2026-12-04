@@ -1,0 +1,42 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Run tests
+        run: bun test
+
+      - name: Build Node bundle and release binaries
+        run: |
+          bun run build
+          mkdir -p release-assets
+          for target in darwin-arm64 darwin-x64 linux-x64 linux-arm64; do
+            mkdir -p "release-assets/tmp-$target"
+            bun build --compile --target="bun-$target" src/cli.ts --outfile "release-assets/tmp-$target/wtsweep"
+            tar -czf "release-assets/wtsweep-$target.tar.gz" -C "release-assets/tmp-$target" wtsweep
+            rm -rf "release-assets/tmp-$target"
+          done
+          (cd release-assets && shasum -a 256 *.tar.gz > checksums.txt)
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-assets/*.tar.gz
+            release-assets/checksums.txt
+          generate_release_notes: true

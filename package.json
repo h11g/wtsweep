@@ -1,0 +1,43 @@
+{
+  "name": "wtsweep",
+  "version": "1.0.0",
+  "description": "Scan, inspect, and safely clean hidden and forgotten git worktrees across your machine",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/h11g/wtsweep.git"
+  },
+  "homepage": "https://github.com/h11g/wtsweep#readme",
+  "bugs": {
+    "url": "https://github.com/h11g/wtsweep/issues"
+  },
+  "keywords": [
+    "git",
+    "worktree",
+    "cleanup",
+    "cli",
+    "tui",
+    "developer-tools"
+  ],
+  "bin": {
+    "wtsweep": "./bin/wtsweep.mjs",
+    "wts": "./bin/wtsweep.mjs"
+  },
+  "files": [
+    "bin",
+    "dist/cli.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "dev": "bun run src/cli.ts",
+    "build": "bun build src/cli.ts --outdir dist --target node --format esm",
+    "build:bin": "bun build --compile src/cli.ts --outfile dist/wtsweep",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  }
+}
