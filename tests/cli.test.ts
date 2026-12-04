@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -50,8 +50,9 @@ describe("CLI entry (Bun & Node compatibility)", () => {
     const runs: Array<[string, string[]]> = [
       ["bun", [binEntry]],
       ["node", [binEntry]],
-      [compiledBin, []],
     ];
+    // dist/wtsweep is gitignored; only exercised after `bun run build:bin`
+    if (existsSync(compiledBin)) runs.push([compiledBin, []]);
 
     for (const [cmd, prefixArgs] of runs) {
       const scanOut = execFileSync(

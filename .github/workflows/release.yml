@@ -19,7 +19,9 @@ jobs:
           bun-version: latest
 
       - name: Run tests
-        run: bun test
+        run: |
+          bun run build:bin
+          bun test
 
       - name: Build Node bundle and release binaries
         run: |
