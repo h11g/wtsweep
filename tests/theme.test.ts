@@ -29,6 +29,9 @@ describe("terminal theme detection and palettes", () => {
     expect(dark.name).toBe("dark");
     expect(light.name).toBe("light");
     expect(dark.bgCursor).not.toBe(light.bgCursor);
+    expect(dark.bgRange).not.toBe(light.bgRange);
+    expect(dark.bgRange).not.toBe(dark.bgCursor);
+    expect(light.bgRange).not.toBe(light.bgCursor);
     expect(dark.fgStrong).not.toBe(light.fgStrong);
     expect(dark.fgWarn).not.toBe(light.fgWarn);
     expect(dark.fgAccent).not.toBe(light.fgAccent);

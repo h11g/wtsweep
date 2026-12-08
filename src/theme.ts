@@ -17,6 +17,7 @@ export interface TuiPalette {
   fgMuted: string;
   fgRule: string;
   bgCursor: string;
+  bgRange: string;
 }
 
 const DARK_PALETTE: TuiPalette = {
@@ -34,6 +35,7 @@ const DARK_PALETTE: TuiPalette = {
   fgMuted: "\x1b[38;5;245m",
   fgRule: "\x1b[38;5;240m",
   bgCursor: "\x1b[48;5;237m",
+  bgRange: "\x1b[48;5;235m",
 };
 
 const LIGHT_PALETTE: TuiPalette = {
@@ -51,6 +53,7 @@ const LIGHT_PALETTE: TuiPalette = {
   fgMuted: "\x1b[38;5;241m",
   fgRule: "\x1b[38;5;250m",
   bgCursor: "\x1b[48;5;253m",
+  bgRange: "\x1b[48;5;254m",
 };
 
 export function getTuiPalette(theme: ResolvedTheme): TuiPalette {

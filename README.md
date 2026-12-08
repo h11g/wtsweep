@@ -83,18 +83,25 @@ wts
 | Key | Action |
 | --- | --- |
 | `↑` / `↓` or `j` / `k` | Move cursor |
-| `PgUp` / `PgDn` | Move cursor by one page |
-| `Space` | Toggle selection on current row |
+| `PgUp` / `PgDn` | Move cursor by 10 rows |
+| `g` / `G` or `Home` / `End` | Jump to top / bottom |
+| `Space` | Toggle selection on current row (or commit active range) |
+| `v` | Start / commit visual range selection (`Esc` cancels) |
+| `J` / `K` or `Shift+↑` / `Shift+↓` | Select & step down / up continuously |
 | `a` | Select all **safe** visible items (never auto-selects dirty/locked/unmerged) |
+| `V` or `Ctrl+a` | Select or deselect **all** visible items |
+| `m` | Select or deselect all visible items in the current repo |
+| `i` | Invert selection in current view |
 | `A` | Clear all selections |
 | `f` | Cycle filter (`all`, `safe`, `caution`, `danger`, `dirty`, `prunable`, `orphan`) |
 | `s` | Cycle sort (`safety`, `size`, `age`, `repo`, `path`) |
-| `/` | Search by path, repo, branch, or source hint (`Esc` to clear) |
+| `/` | Live search by path, repo, branch, or source hint (`Esc` to clear) |
 | `t` | Toggle Trash mode (`--trash`) |
 | `b` | Toggle deleting merged local branches (`git branch -d`) |
 | `c` | Toggle `dark` / `light` color theme |
 | `r` | Rescan |
-| `Enter` or `d` | Review & confirm cleanup |
+| `Enter`, `d`, or `Del` | Review & confirm cleanup (targets selection, visual range, or current row) |
+| `?` | Show keyboard shortcuts overlay |
 | `q` | Quit |
 
 ### Non-Interactive CLI

@@ -30,7 +30,210 @@ export interface TuiOptions {
   theme: ThemeMode;
 }
 
-type UiScreen = "loading" | "list" | "search" | "confirm" | "cleaning" | "summary";
+type UiScreen = "loading" | "list" | "search" | "help" | "confirm" | "cleaning" | "summary";
+
+export interface TuiListState {
+  allRecords: WorktreeRecord[];
+  visibleRecords: WorktreeRecord[];
+  selectedIds: Set<string>;
+  cursor: number;
+  scrollOffset: number;
+  visualAnchor: number | null;
+  filterMode: FilterMode;
+  sortField: SortField;
+  searchQuery: string;
+  statusLine: string;
+}
+
+export function createListState(): TuiListState {
+  return {
+    allRecords: [],
+    visibleRecords: [],
+    selectedIds: new Set<string>(),
+    cursor: 0,
+    scrollOffset: 0,
+    visualAnchor: null,
+    filterMode: "all",
+    sortField: "safety",
+    searchQuery: "",
+    statusLine: "Initializing scan...",
+  };
+}
+
+export function refreshVisibleState(state: TuiListState): void {
+  const filtered = filterRecords(state.allRecords, { mode: state.filterMode, query: state.searchQuery });
+  state.visibleRecords = sortRecords(filtered, state.sortField);
+  if (state.visibleRecords.length === 0) {
+    state.cursor = 0;
+    state.scrollOffset = 0;
+    state.visualAnchor = null;
+  } else {
+    state.cursor = Math.max(0, Math.min(state.cursor, state.visibleRecords.length - 1));
+    if (state.visualAnchor !== null) {
+      state.visualAnchor = Math.max(0, Math.min(state.visualAnchor, state.visibleRecords.length - 1));
+    }
+  }
+}
+
+export function getVisualRangeBounds(
+  anchor: number | null,
+  cursor: number,
+  length: number,
+): { start: number; end: number } | null {
+  if (anchor === null || length <= 0) return null;
+  const clampedAnchor = Math.max(0, Math.min(anchor, length - 1));
+  const clampedCursor = Math.max(0, Math.min(cursor, length - 1));
+  return {
+    start: Math.min(clampedAnchor, clampedCursor),
+    end: Math.max(clampedAnchor, clampedCursor),
+  };
+}
+
+/**
+ * Commits the active visual range into `selectedIds` using a smart toggle:
+ * if every item in the range is already selected, deselects the range; otherwise selects all of them.
+ */
+export function commitVisualRange(state: TuiListState): { count: number; selected: boolean } {
+  const bounds = getVisualRangeBounds(state.visualAnchor, state.cursor, state.visibleRecords.length);
+  state.visualAnchor = null;
+  if (!bounds) return { count: 0, selected: false };
+
+  const range = state.visibleRecords.slice(bounds.start, bounds.end + 1);
+  const allAlreadySelected = range.every((rec) => state.selectedIds.has(rec.id));
+  for (const rec of range) {
+    if (allAlreadySelected) state.selectedIds.delete(rec.id);
+    else state.selectedIds.add(rec.id);
+  }
+  return { count: range.length, selected: !allAlreadySelected };
+}
+
+/**
+ * Selects the current row, moves the cursor one step in `delta`, and selects the destination row.
+ * When visual range mode is active, simply extends/moves the cursor without mutating `selectedIds`.
+ */
+export function stepSelect(state: TuiListState, delta: -1 | 1): void {
+  const len = state.visibleRecords.length;
+  if (len === 0) return;
+
+  if (state.visualAnchor !== null) {
+    state.cursor = Math.max(0, Math.min(len - 1, state.cursor + delta));
+    return;
+  }
+
+  const current = state.visibleRecords[state.cursor];
+  if (current) state.selectedIds.add(current.id);
+  state.cursor = Math.max(0, Math.min(len - 1, state.cursor + delta));
+  const next = state.visibleRecords[state.cursor];
+  if (next) state.selectedIds.add(next.id);
+}
+
+export function selectSafeVisible(state: TuiListState): number {
+  let added = 0;
+  for (const rec of state.visibleRecords) {
+    if (rec.safety === "safe" && !state.selectedIds.has(rec.id)) {
+      state.selectedIds.add(rec.id);
+      added++;
+    }
+  }
+  return added;
+}
+
+export function toggleAllVisible(state: TuiListState): { count: number; selected: boolean } {
+  state.visualAnchor = null;
+  if (state.visibleRecords.length === 0) return { count: 0, selected: false };
+  const allSelected = state.visibleRecords.every((rec) => state.selectedIds.has(rec.id));
+  for (const rec of state.visibleRecords) {
+    if (allSelected) state.selectedIds.delete(rec.id);
+    else state.selectedIds.add(rec.id);
+  }
+  return { count: state.visibleRecords.length, selected: !allSelected };
+}
+
+export function invertVisibleSelection(state: TuiListState): number {
+  state.visualAnchor = null;
+  let selectedCount = 0;
+  for (const rec of state.visibleRecords) {
+    if (state.selectedIds.has(rec.id)) {
+      state.selectedIds.delete(rec.id);
+    } else {
+      state.selectedIds.add(rec.id);
+      selectedCount++;
+    }
+  }
+  return selectedCount;
+}
+
+export function toggleRepoVisible(
+  state: TuiListState,
+): { repoName: string; count: number; selected: boolean } | null {
+  const current = state.visibleRecords[state.cursor];
+  if (!current) return null;
+
+  state.visualAnchor = null;
+  const repoKey = current.mainRepoPath ?? current.mainRepoName;
+  const matching = state.visibleRecords.filter(
+    (rec) => (rec.mainRepoPath ?? rec.mainRepoName) === repoKey,
+  );
+  const allSelected = matching.every((rec) => state.selectedIds.has(rec.id));
+  for (const rec of matching) {
+    if (allSelected) state.selectedIds.delete(rec.id);
+    else state.selectedIds.add(rec.id);
+  }
+  return { repoName: current.mainRepoName, count: matching.length, selected: !allSelected };
+}
+
+/**
+ * Resolves the targets for a clean confirmation:
+ * 1) Active visual range is added into `selectedIds` and cleaned together with any existing selection.
+ * 2) Existing `selectedIds` if non-empty.
+ * 3) Fallback to the single row under the cursor (`fromCursor: true`) without mutating `selectedIds`.
+ */
+export function resolveCleanTargets(
+  state: TuiListState,
+): { targets: WorktreeRecord[]; fromCursor: boolean } {
+  const bounds = getVisualRangeBounds(state.visualAnchor, state.cursor, state.visibleRecords.length);
+  if (bounds) {
+    for (const rec of state.visibleRecords.slice(bounds.start, bounds.end + 1)) {
+      state.selectedIds.add(rec.id);
+    }
+    state.visualAnchor = null;
+  }
+
+  if (state.selectedIds.size > 0) {
+    return {
+      targets: state.allRecords.filter((rec) => state.selectedIds.has(rec.id)),
+      fromCursor: false,
+    };
+  }
+
+  const current = state.visibleRecords[state.cursor];
+  if (current) {
+    return { targets: [current], fromCursor: true };
+  }
+
+  return { targets: [], fromCursor: false };
+}
+
+export function pruneCleanedRecords(
+  state: TuiListState,
+  results: readonly CleanItemResult[],
+): number {
+  const removedIds = new Set<string>();
+  for (const item of results) {
+    if (item.status === "removed" || item.status === "trashed" || item.status === "pruned") {
+      removedIds.add(item.record.id);
+    }
+  }
+  if (removedIds.size > 0) {
+    state.allRecords = state.allRecords.filter((rec) => !removedIds.has(rec.id));
+    for (const id of removedIds) {
+      state.selectedIds.delete(id);
+    }
+  }
+  state.visualAnchor = null;
+  refreshVisibleState(state);
+  return removedIds.size;
+}
 
 export async function runTui(options: TuiOptions): Promise<void> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
@@ -41,21 +244,16 @@ export async function runTui(options: TuiOptions): Promise<void> {
   let UI = getTuiPalette(activeTheme);
 
   let screen: UiScreen = "loading";
-  let allRecords: WorktreeRecord[] = [];
-  let visibleRecords: WorktreeRecord[] = [];
-  const selectedIds = new Set<string>();
-  let cursor = 0;
-  let scrollOffset = 0;
+  const state = createListState();
   let spinnerTick = 0;
 
-  let filterMode: FilterMode = "all";
-  let sortField: SortField = "safety";
-  let searchQuery = "";
   let searchDraft = "";
+  let searchQueryBeforeEdit = "";
   let trashMode = options.initialTrash;
   let deleteBranches = options.initialDeleteBranches;
+  let confirmTargets: WorktreeRecord[] = [];
+  let confirmFromCursor = false;
   let confirmInput = "";
-  let statusLine = "Initializing scan...";
   let sizingProgress = { completed: 0, total: 0, active: false };
   let cleanProgress = { index: 0, total: 0, currentPath: "" };
   let cleanResults: CleanItemResult[] = [];
@@ -76,14 +274,7 @@ export async function runTui(options: TuiOptions): Promise<void> {
   spinnerTimer.unref();
 
   const refreshVisible = () => {
-    const filtered = filterRecords(allRecords, { mode: filterMode, query: searchQuery });
-    visibleRecords = sortRecords(filtered, sortField);
-    if (visibleRecords.length === 0) {
-      cursor = 0;
-      scrollOffset = 0;
-    } else {
-      cursor = Math.max(0, Math.min(cursor, visibleRecords.length - 1));
-    }
+    refreshVisibleState(state);
   };
 
   const requestRender = () => {
@@ -102,13 +293,16 @@ export async function runTui(options: TuiOptions): Promise<void> {
     sizeAbort = new AbortController();
 
     screen = "loading";
-    allRecords = [];
-    visibleRecords = [];
-    selectedIds.clear();
-    cursor = 0;
-    scrollOffset = 0;
+    state.allRecords = [];
+    state.visibleRecords = [];
+    state.selectedIds.clear();
+    state.cursor = 0;
+    state.scrollOffset = 0;
+    state.visualAnchor = null;
+    confirmTargets = [];
+    confirmFromCursor = false;
     sizingProgress = { completed: 0, total: 0, active: false };
-    statusLine = "Scanning directories for git worktrees...";
+    state.statusLine = "Scanning directories for git worktrees...";
     requestRender();
 
     try {
@@ -120,22 +314,22 @@ export async function runTui(options: TuiOptions): Promise<void> {
         signal: scanAbort.signal,
         onProgress: (ev) => {
           if (ev.phase === "discovering") {
-            statusLine = `Dirs scanned: ${ev.dirsScanned} │ Found: ${ev.foundCount} │ ${truncateMiddle(shortenHome(ev.currentDir), 48)}`;
+            state.statusLine = `Dirs scanned: ${ev.dirsScanned} │ Found: ${ev.foundCount} │ ${truncateMiddle(shortenHome(ev.currentDir), 48)}`;
             requestRender();
           }
         },
       });
 
       if (scanAbort.signal.aborted) return;
-      statusLine = `Inspecting ${discovered.length} worktree(s)...`;
+      state.statusLine = `Inspecting ${discovered.length} worktree(s)...`;
       requestRender();
 
-      allRecords = await inspectWorktrees(discovered, {
+      state.allRecords = await inspectWorktrees(discovered, {
         concurrency: options.config.scanConcurrency,
         signal: scanAbort.signal,
         onProgress: (ev) => {
           if (ev.phase === "inspecting") {
-            statusLine = `Inspecting git status (${ev.completed}/${ev.total}): ${truncateMiddle(shortenHome(ev.currentPath), 48)}`;
+            state.statusLine = `Inspecting git status (${ev.completed}/${ev.total}): ${truncateMiddle(shortenHome(ev.currentPath), 48)}`;
             requestRender();
           }
         },
@@ -144,44 +338,43 @@ export async function runTui(options: TuiOptions): Promise<void> {
       if (scanAbort.signal.aborted) return;
       refreshVisible();
       screen = "list";
-      statusLine = `Scan complete`;
+      state.statusLine = `Scan complete`;
       requestRender();
 
-      if (options.computeSize && allRecords.some((r) => r.kind !== "prunable")) {
-        const sizeTargets = allRecords.filter((r) => r.kind !== "prunable");
+      if (options.computeSize && state.allRecords.some((r) => r.kind !== "prunable")) {
+        const sizeTargets = state.allRecords.filter((r) => r.kind !== "prunable");
         sizingProgress = { completed: 0, total: sizeTargets.length, active: true };
         requestRender();
 
-        void computeSizesInBackground(allRecords, {
+        void computeSizesInBackground(state.allRecords, {
           concurrency: options.config.sizeConcurrency,
           signal: sizeAbort.signal,
           onUpdate: (_rec, completed, total) => {
             sizingProgress = { completed, total, active: completed < total };
-            if (sortField === "size") refreshVisible();
+            if (state.sortField === "size" && state.visualAnchor === null) refreshVisible();
             requestRender();
           },
         }).then(() => {
           sizingProgress.active = false;
-          if (sortField === "size") refreshVisible();
+          if (state.sortField === "size" && state.visualAnchor === null) refreshVisible();
           requestRender();
         });
       }
     } catch (err) {
       if (!scanAbort.signal.aborted) {
         screen = "list";
-        statusLine = `Scan error: ${err instanceof Error ? err.message : String(err)}`;
+        state.statusLine = `Scan error: ${err instanceof Error ? err.message : String(err)}`;
         requestRender();
       }
     }
   };
 
   const getSelectedRecords = (): WorktreeRecord[] =>
-    allRecords.filter((r) => selectedIds.has(r.id));
+    state.allRecords.filter((r) => state.selectedIds.has(r.id));
 
-  const startClean = async (forceDanger: boolean) => {
+  const startClean = async (targets: WorktreeRecord[], forceDanger: boolean) => {
     sizeAbort?.abort();
     cleanAbort = new AbortController();
-    const targets = getSelectedRecords();
     screen = "cleaning";
     cleanResults = [];
     cleanSummary = null;
@@ -235,10 +428,10 @@ export async function runTui(options: TuiOptions): Promise<void> {
 
     const selected = getSelectedRecords();
     const selectedBytes = selected.reduce((sum, r) => sum + (r.sizeBytes ?? 0), 0);
-    const totalBytes = allRecords.reduce((sum, r) => sum + (r.sizeBytes ?? 0), 0);
-    const safeCount = allRecords.filter((r) => r.safety === "safe").length;
-    const warnCount = allRecords.filter((r) => r.safety === "caution").length;
-    const riskCount = allRecords.filter((r) => r.safety === "danger").length;
+    const totalBytes = state.allRecords.reduce((sum, r) => sum + (r.sizeBytes ?? 0), 0);
+    const safeCount = state.allRecords.filter((r) => r.safety === "safe").length;
+    const warnCount = state.allRecords.filter((r) => r.safety === "caution").length;
+    const riskCount = state.allRecords.filter((r) => r.safety === "danger").length;
 
     const pushLine = (line: string, bgSeq?: string) => {
       frameLines.push(fitAnsiLine(line, cols, bgSeq));
@@ -250,27 +443,34 @@ export async function runTui(options: TuiOptions): Promise<void> {
       `Selected ${UI.bold}${UI.fgAccent}${selected.length}${UI.reset} ${UI.fgMuted}(${formatBytes(selectedBytes)})${UI.reset}`,
       `Trash ${trashMode ? `${UI.fgSafe}ON${UI.reset}` : `${UI.fgMuted}OFF${UI.reset}`}`,
       `DelBranch ${deleteBranches ? `${UI.fgSafe}ON${UI.reset}` : `${UI.fgMuted}OFF${UI.reset}`}`,
-      `Filter ${UI.fgWarn}${filterMode}${UI.reset}`,
-      `Sort ${UI.fgWarn}${sortField}${UI.reset}`,
+      `Filter ${UI.fgWarn}${state.filterMode}${UI.reset}`,
+      `Sort ${UI.fgWarn}${state.sortField}${UI.reset}`,
       `Theme ${UI.fgMuted}${activeTheme}${UI.reset}`,
     ].join(` ${UI.fgRule}│${UI.reset} `);
     pushLine(`${brand}   ${modePills}`);
 
     // Row 2: Live summary / search / sizing progress
     if (screen === "loading") {
-      pushLine(`${UI.fgAccent}${SPINNER_FRAMES[spinnerTick]}${UI.reset} ${statusLine}`);
-    } else if (searchQuery) {
+      pushLine(`${UI.fgAccent}${SPINNER_FRAMES[spinnerTick]}${UI.reset} ${state.statusLine}`);
+    } else if (screen === "search") {
       pushLine(
-        `${UI.fgSearch}Search:${UI.reset} "${searchQuery}" ${UI.fgMuted}(${visibleRecords.length}/${allRecords.length} shown · / edit · Esc clear)${UI.reset}`,
+        `${UI.fgSearch}Search (live):${UI.reset} "${searchDraft}" ${UI.fgMuted}(${state.visibleRecords.length}/${state.allRecords.length} match · Enter apply · Esc cancel)${UI.reset}`,
+      );
+    } else if (state.searchQuery) {
+      pushLine(
+        `${UI.fgSearch}Search:${UI.reset} "${state.searchQuery}" ${UI.fgMuted}(${state.visibleRecords.length}/${state.allRecords.length} shown · / edit · Esc clear)${UI.reset}`,
       );
     } else {
-      const counts = `${allRecords.length} worktrees (${UI.fgSafe}${safeCount} safe${UI.reset} ${UI.fgMuted}·${UI.reset} ${UI.fgWarn}${warnCount} warn${UI.reset} ${UI.fgMuted}·${UI.reset} ${UI.fgRisk}${riskCount} risk${UI.reset})`;
+      const counts = `${state.allRecords.length} worktrees (${UI.fgSafe}${safeCount} safe${UI.reset} ${UI.fgMuted}·${UI.reset} ${UI.fgWarn}${warnCount} warn${UI.reset} ${UI.fgMuted}·${UI.reset} ${UI.fgRisk}${riskCount} risk${UI.reset})`;
       const sizePart = !options.computeSize
         ? `${UI.fgMuted}sizing skipped (--no-size)${UI.reset}`
         : sizingProgress.active
           ? `${UI.fgAccent}${SPINNER_FRAMES[spinnerTick]}${UI.reset} ${UI.fgMuted}sizing ${sizingProgress.completed}/${sizingProgress.total}${UI.reset}`
           : `${UI.fgMuted}disk ${formatBytes(totalBytes)}${UI.reset}`;
-      const msgPart = statusLine && statusLine !== "Scan complete" ? ` ${UI.fgRule}│${UI.reset} ${UI.fgAccent}${statusLine}${UI.reset}` : "";
+      const msgPart =
+        state.statusLine && state.statusLine !== "Scan complete"
+          ? ` ${UI.fgRule}│${UI.reset} ${UI.fgAccent}${state.statusLine}${UI.reset}`
+          : "";
       pushLine(`${counts} ${UI.fgRule}│${UI.reset} ${sizePart}${msgPart}`);
     }
 
@@ -283,6 +483,36 @@ export async function runTui(options: TuiOptions): Promise<void> {
       pushLine(`  ${UI.fgMuted}Roots: ${options.roots.map(shortenHome).join(", ")}${UI.reset}`);
       pushLine("");
       pushLine(`  ${UI.fgMuted}Press q or Ctrl+C to cancel${UI.reset}`);
+      flushFrame(frameLines, rows, cols);
+      return;
+    }
+
+    if (screen === "help") {
+      pushLine("");
+      pushLine(`  ${UI.bold}${UI.fgStrong}Keyboard Shortcuts${UI.reset}`);
+      pushLine("");
+      pushLine(`  ${UI.bold}${UI.fgAccent}Navigation${UI.reset}`);
+      pushLine(`    ${UI.bold}↑ / ↓, k / j${UI.reset}        Move cursor up / down`);
+      pushLine(`    ${UI.bold}PgUp / PgDn${UI.reset}         Move cursor by 10 rows`);
+      pushLine(`    ${UI.bold}g / G, Home / End${UI.reset}   Jump to top / bottom`);
+      pushLine("");
+      pushLine(`  ${UI.bold}${UI.fgAccent}Quick Selection${UI.reset}`);
+      pushLine(`    ${UI.bold}Space${UI.reset}               Toggle current row & step down`);
+      pushLine(`    ${UI.bold}v${UI.reset}                   Start / commit range selection (move + Space/v or d)`);
+      pushLine(`    ${UI.bold}J / K, Shift+↑↓${UI.reset}     Select & step down / up continuously`);
+      pushLine(`    ${UI.bold}a${UI.reset}                   Select all safe visible items`);
+      pushLine(`    ${UI.bold}V / Ctrl+a${UI.reset}          Select or deselect all visible items`);
+      pushLine(`    ${UI.bold}m${UI.reset}                   Select or deselect all visible items in current repo`);
+      pushLine(`    ${UI.bold}i${UI.reset}                   Invert selection in current view`);
+      pushLine(`    ${UI.bold}A${UI.reset}                   Clear all selections`);
+      pushLine("");
+      pushLine(`  ${UI.bold}${UI.fgAccent}Cleanup & View${UI.reset}`);
+      pushLine(`    ${UI.bold}d / ↵ / Del${UI.reset}         Clean selected items, visual range, or current row`);
+      pushLine(`    ${UI.bold}/  f  s${UI.reset}             Live search · Cycle filter · Cycle sort`);
+      pushLine(`    ${UI.bold}t  b  c  r${UI.reset}          Toggle Trash · DelBranch · Theme · Rescan`);
+      while (frameLines.length < rows - 2) pushLine("");
+      pushLine(`${UI.fgRule}${"─".repeat(cols)}${UI.reset}`);
+      pushLine(`  ${UI.fgMuted}Press Esc, ?, Space, or Enter to return to list${UI.reset}`);
       flushFrame(frameLines, rows, cols);
       return;
     }
@@ -320,25 +550,29 @@ export async function runTui(options: TuiOptions): Promise<void> {
       if (screen === "summary") {
         while (frameLines.length < rows - 2) pushLine("");
         pushLine(`${UI.fgRule}${"─".repeat(cols)}${UI.reset}`);
-        pushLine(`  ${UI.bold}[r / Enter]${UI.reset} Rescan   ${UI.bold}[q]${UI.reset} Quit`);
+        pushLine(
+          `  ${UI.bold}[Enter / Esc]${UI.reset} Back to list   ${UI.bold}[r]${UI.reset} Rescan   ${UI.bold}[q]${UI.reset} Quit`,
+        );
       }
       flushFrame(frameLines, rows, cols);
       return;
     }
 
     if (screen === "confirm") {
-      const dangerItems = selected.filter((r) => r.dirty || r.locked);
+      const targetBytes = confirmTargets.reduce((sum, r) => sum + (r.sizeBytes ?? 0), 0);
+      const dangerItems = confirmTargets.filter((r) => r.dirty || r.locked);
+      const sourceNote = confirmFromCursor ? ` ${UI.fgMuted}(current row)${UI.reset}` : "";
       pushLine("");
       pushLine(`  ${UI.bold}${UI.fgStrong}Confirm Cleanup${UI.reset}`);
       pushLine(
-        `  Targets: ${UI.bold}${selected.length}${UI.reset} worktree(s)  │  Estimated space: ${UI.bold}${formatBytes(selectedBytes)}${UI.reset}`,
+        `  Targets: ${UI.bold}${confirmTargets.length}${UI.reset} worktree(s)${sourceNote}  │  Estimated space: ${UI.bold}${formatBytes(targetBytes)}${UI.reset}`,
       );
       pushLine(
         `  Action:  ${trashMode ? `${UI.fgSafe}Move to OS Trash + prune${UI.reset}` : `${UI.fgRisk}Permanent Delete${UI.reset}`}${deleteBranches ? ` ${UI.fgMuted}+ delete merged branches${UI.reset}` : ""}`,
       );
       pushLine("");
       const maxPreviewItems = Math.max(3, rows - 13);
-      for (const item of selected.slice(0, maxPreviewItems)) {
+      for (const item of confirmTargets.slice(0, maxPreviewItems)) {
         const tag =
           item.safety === "danger"
             ? `${UI.fgRisk}▲ risk${UI.reset}`
@@ -349,8 +583,8 @@ export async function runTui(options: TuiOptions): Promise<void> {
           `    ${tag}  ${truncateMiddle(shortenHome(item.path), Math.max(20, cols - 42))} ${UI.fgMuted}(${item.safetyReasons.join(", ")})${UI.reset}`,
         );
       }
-      if (selected.length > maxPreviewItems) {
-        pushLine(`    ${UI.fgMuted}… and ${selected.length - maxPreviewItems} more${UI.reset}`);
+      if (confirmTargets.length > maxPreviewItems) {
+        pushLine(`    ${UI.fgMuted}… and ${confirmTargets.length - maxPreviewItems} more${UI.reset}`);
       }
       while (frameLines.length < rows - 4) pushLine("");
       pushLine(`${UI.fgRule}${"─".repeat(cols)}${UI.reset}`);
@@ -390,26 +624,43 @@ export async function runTui(options: TuiOptions): Promise<void> {
       `  ${UI.fgMuted}SEL RISK   ${padRight("REPO", repoW)} ${padRight("BRANCH", branchW)} ${padRight("STATE", stateW)} ${padRight("AGE", ageW)} ${padLeft("SIZE", sizeW)} PATH${UI.reset}`,
     );
 
-    if (cursor < scrollOffset) scrollOffset = cursor;
-    if (cursor >= scrollOffset + listHeight) scrollOffset = cursor - listHeight + 1;
+    if (state.cursor < state.scrollOffset) state.scrollOffset = state.cursor;
+    if (state.cursor >= state.scrollOffset + listHeight) {
+      state.scrollOffset = state.cursor - listHeight + 1;
+    }
 
-    if (visibleRecords.length === 0) {
+    const rangeBounds = getVisualRangeBounds(
+      state.visualAnchor,
+      state.cursor,
+      state.visibleRecords.length,
+    );
+
+    if (state.visibleRecords.length === 0) {
       pushLine("");
       pushLine(`  ${UI.fgMuted}No worktrees match the current filter.${UI.reset}`);
       for (let i = 2; i < listHeight; i++) pushLine("");
     } else {
       for (let rowIdx = 0; rowIdx < listHeight; rowIdx++) {
-        const idx = scrollOffset + rowIdx;
-        if (idx >= visibleRecords.length) {
+        const idx = state.scrollOffset + rowIdx;
+        if (idx >= state.visibleRecords.length) {
           pushLine("");
           continue;
         }
-        const rec = visibleRecords[idx];
-        const isCursor = idx === cursor;
-        const isSelected = selectedIds.has(rec.id);
+        const rec = state.visibleRecords[idx];
+        const isCursor = idx === state.cursor;
+        const isSelected = state.selectedIds.has(rec.id);
+        const inRange = rangeBounds !== null && idx >= rangeBounds.start && idx <= rangeBounds.end;
 
-        const cursorBar = isCursor ? `${UI.fgAccent}┃${UI.reset}` : " ";
-        const checkbox = isSelected ? `${UI.fgAccent}[●]${UI.reset}` : `${UI.fgMuted}[ ]${UI.reset}`;
+        const cursorBar = isCursor
+          ? `${UI.fgAccent}┃${UI.reset}`
+          : inRange
+            ? `${UI.fgAccent}▌${UI.reset}`
+            : " ";
+        const checkbox = isSelected
+          ? `${UI.fgAccent}[●]${UI.reset}`
+          : inRange
+            ? `${UI.fgAccent}[◆]${UI.reset}`
+            : `${UI.fgMuted}[ ]${UI.reset}`;
 
         const riskBadge =
           rec.safety === "safe"
@@ -437,15 +688,16 @@ export async function runTui(options: TuiOptions): Promise<void> {
         const pathDisplay = `${truncateMiddle(shortPath, pathBudget)}${hintTag ? `${UI.fgMuted}${hintTag}${UI.reset}` : ""}`;
 
         const line = `${cursorBar} ${checkbox} ${riskBadge} ${isCursor ? UI.fgStrong : UI.fgText}${repoCol} ${branchCol} ${UI.fgMuted}${stateCol}${UI.reset} ${isCursor ? UI.fgStrong : UI.fgText}${ageCol} ${sizeCol} ${pathDisplay}`;
-        pushLine(line, isCursor ? UI.bgCursor : undefined);
+        const rowBg = isCursor ? UI.bgCursor : inRange ? UI.bgRange : undefined;
+        pushLine(line, rowBg);
       }
     }
 
     // Bottom Inspector panel
     pushLine(`${UI.fgRule}${"─".repeat(cols)}${UI.reset}`);
-    const current = visibleRecords[cursor];
+    const current = state.visibleRecords[state.cursor];
     if (current) {
-      const pos = `${cursor + 1}/${visibleRecords.length}`;
+      const pos = `${state.cursor + 1}/${state.visibleRecords.length}`;
       const tierText =
         current.safety === "safe"
           ? `${UI.fgSafe}● safe${UI.reset}`
@@ -474,11 +726,20 @@ export async function runTui(options: TuiOptions): Promise<void> {
 
     if (screen === "search") {
       pushLine(
-        `  ${UI.fgSearch}Search:${UI.reset} ${searchDraft}_  ${UI.fgMuted}(Enter apply · Esc cancel)${UI.reset}`,
+        `  ${UI.fgSearch}Search:${UI.reset} ${searchDraft}_  ${UI.fgMuted}(Enter apply · Ctrl+U clear · Esc cancel)${UI.reset}`,
+      );
+    } else if (rangeBounds !== null) {
+      const rangeCount = rangeBounds.end - rangeBounds.start + 1;
+      pushLine(
+        `  ${UI.fgAccent}${UI.bold}VISUAL (${rangeCount} in range)${UI.reset} ${UI.fgMuted}· ↑↓/jk/g/G Extend · Space/v Commit · d/↵ Clean · Esc Cancel${UI.reset}`,
       );
     } else {
       const help =
-        "↑↓/jk Move · Space Sel · a Safe · A Clr · f Flt · s Sort · / Find · t Trash · b Br · c Theme · r Scan · ↵ Clean · q Quit";
+        cols >= 120
+          ? "↑↓/jk Move · Space Sel · v Range · J/K Step · a Safe · V All · m Repo · i Inv · A Clr · / Find · d/↵ Del · ? Help · q"
+          : cols >= 96
+            ? "Space Sel · v Range · a Safe · V All · A Clr · / Find · f Flt · s Sort · d/↵ Del · ? Help · q Quit"
+            : "Space Sel · v Rng · a Safe · V All · A Clr · / Find · d/↵ Del · ? · q";
       pushLine(`  ${UI.fgMuted}${help}${UI.reset}`);
     }
 
@@ -491,6 +752,18 @@ export async function runTui(options: TuiOptions): Promise<void> {
       process.stdout.off("resize", requestRender);
       process.stdin.off("keypress", onKeypress);
       resolveDone();
+    };
+
+    const enterConfirm = () => {
+      const resolved = resolveCleanTargets(state);
+      if (resolved.targets.length === 0) {
+        state.statusLine = "Nothing to clean";
+        return;
+      }
+      confirmTargets = resolved.targets;
+      confirmFromCursor = resolved.fromCursor;
+      confirmInput = "";
+      screen = "confirm";
     };
 
     const onKeypress = (str: string, key: readline.Key) => {
@@ -513,52 +786,100 @@ export async function runTui(options: TuiOptions): Promise<void> {
         return;
       }
 
+      if (screen === "help") {
+        if (
+          str === "?" ||
+          str === "q" ||
+          str === " " ||
+          key.name === "escape" ||
+          key.name === "return" ||
+          key.name === "enter"
+        ) {
+          screen = "list";
+          requestRender();
+        }
+        return;
+      }
+
       if (screen === "summary") {
-        if (str === "q" || key.name === "escape") {
+        if (str === "q") {
           exitTui();
-        } else if (str === "r" || key.name === "return") {
+        } else if (str === "r") {
           void startScan();
+        } else if (
+          key.name === "return" ||
+          key.name === "enter" ||
+          key.name === "escape" ||
+          str === " "
+        ) {
+          const removed = pruneCleanedRecords(state, cleanResults);
+          confirmTargets = [];
+          confirmFromCursor = false;
+          screen = "list";
+          state.statusLine = cleanSummary
+            ? `Cleaned ${removed} worktree(s) · Freed ${formatBytes(cleanSummary.freedBytes)}`
+            : "Returned to list";
+          requestRender();
         }
         return;
       }
 
       if (screen === "search") {
         if (key.name === "escape") {
+          state.searchQuery = searchQueryBeforeEdit;
+          state.visualAnchor = null;
           screen = "list";
+          refreshVisible();
           requestRender();
-        } else if (key.name === "return") {
-          searchQuery = searchDraft.trim();
+        } else if (key.name === "return" || key.name === "enter") {
+          state.searchQuery = searchDraft.trim();
+          state.visualAnchor = null;
           screen = "list";
+          refreshVisible();
+          requestRender();
+        } else if (key.ctrl && key.name === "u") {
+          searchDraft = "";
+          state.searchQuery = "";
+          state.visualAnchor = null;
           refreshVisible();
           requestRender();
         } else if (key.name === "backspace") {
           searchDraft = searchDraft.slice(0, -1);
+          state.searchQuery = searchDraft.trim();
+          state.visualAnchor = null;
+          refreshVisible();
           requestRender();
         } else if (str && !key.ctrl && !key.meta && str >= " ") {
           searchDraft += str;
+          state.searchQuery = searchDraft.trim();
+          state.visualAnchor = null;
+          refreshVisible();
           requestRender();
         }
         return;
       }
 
       if (screen === "confirm") {
-        const selected = getSelectedRecords();
-        const hasDanger = selected.some((r) => r.dirty || r.locked);
+        const hasDanger = confirmTargets.some((r) => r.dirty || r.locked);
         if (key.name === "escape") {
           confirmInput = "";
+          confirmTargets = [];
+          confirmFromCursor = false;
           screen = "list";
           requestRender();
           return;
         }
         if (hasDanger) {
-          if (key.name === "return") {
+          if (key.name === "return" || key.name === "enter") {
             if (confirmInput.trim() === "FORCE") {
               confirmInput = "";
-              void startClean(true);
+              void startClean(confirmTargets, true);
             } else {
               confirmInput = "";
+              confirmTargets = [];
+              confirmFromCursor = false;
               screen = "list";
-              statusLine = "Cancelled: confirmation did not match FORCE.";
+              state.statusLine = "Cancelled: confirmation did not match FORCE.";
               requestRender();
             }
           } else if (key.name === "backspace") {
@@ -569,9 +890,11 @@ export async function runTui(options: TuiOptions): Promise<void> {
             requestRender();
           }
         } else {
-          if (str === "y" || str === "Y" || key.name === "return") {
-            void startClean(false);
+          if (str === "y" || str === "Y" || key.name === "return" || key.name === "enter") {
+            void startClean(confirmTargets, false);
           } else if (str === "n" || str === "N") {
+            confirmTargets = [];
+            confirmFromCursor = false;
             screen = "list";
             requestRender();
           }
@@ -584,85 +907,154 @@ export async function runTui(options: TuiOptions): Promise<void> {
         exitTui();
         return;
       }
+      if (str === "?") {
+        screen = "help";
+        requestRender();
+        return;
+      }
       if (key.name === "escape") {
-        if (searchQuery) {
-          searchQuery = "";
+        if (state.visualAnchor !== null) {
+          state.visualAnchor = null;
+          state.statusLine = "Cancelled range selection";
+          requestRender();
+        } else if (state.searchQuery) {
+          state.searchQuery = "";
           refreshVisible();
           requestRender();
         }
         return;
       }
+      if ((key.shift && key.name === "up") || str === "K") {
+        stepSelect(state, -1);
+        requestRender();
+        return;
+      }
+      if ((key.shift && key.name === "down") || str === "J") {
+        stepSelect(state, 1);
+        requestRender();
+        return;
+      }
       if (key.name === "up" || str === "k") {
-        if (visibleRecords.length > 0) {
-          cursor = Math.max(0, cursor - 1);
+        if (state.visibleRecords.length > 0) {
+          state.cursor = Math.max(0, state.cursor - 1);
           requestRender();
         }
         return;
       }
       if (key.name === "down" || str === "j") {
-        if (visibleRecords.length > 0) {
-          cursor = Math.min(visibleRecords.length - 1, cursor + 1);
+        if (state.visibleRecords.length > 0) {
+          state.cursor = Math.min(state.visibleRecords.length - 1, state.cursor + 1);
           requestRender();
         }
         return;
       }
       if (key.name === "pageup") {
-        cursor = Math.max(0, cursor - 10);
+        state.cursor = Math.max(0, state.cursor - 10);
         requestRender();
         return;
       }
       if (key.name === "pagedown") {
-        cursor = Math.min(Math.max(0, visibleRecords.length - 1), cursor + 10);
+        state.cursor = Math.min(Math.max(0, state.visibleRecords.length - 1), state.cursor + 10);
         requestRender();
         return;
       }
-      if (str === " ") {
-        const current = visibleRecords[cursor];
-        if (current) {
-          if (selectedIds.has(current.id)) selectedIds.delete(current.id);
-          else selectedIds.add(current.id);
-          if (cursor < visibleRecords.length - 1) cursor++;
+      if (key.name === "home" || str === "g") {
+        state.cursor = 0;
+        requestRender();
+        return;
+      }
+      if (key.name === "end" || str === "G") {
+        state.cursor = Math.max(0, state.visibleRecords.length - 1);
+        requestRender();
+        return;
+      }
+      if (str === "v") {
+        if (state.visibleRecords.length > 0) {
+          if (state.visualAnchor === null) {
+            state.visualAnchor = state.cursor;
+            state.statusLine = "Range select: move cursor, then Space/v to select or d/Enter to clean";
+          } else {
+            const res = commitVisualRange(state);
+            state.statusLine = `${res.selected ? "Selected" : "Deselected"} ${res.count} worktree(s) in range`;
+          }
           requestRender();
         }
         return;
       }
-      if (str === "a") {
-        let added = 0;
-        for (const rec of visibleRecords) {
-          if (rec.safety === "safe" && !selectedIds.has(rec.id)) {
-            selectedIds.add(rec.id);
-            added++;
-          }
+      if (str === " ") {
+        if (state.visualAnchor !== null) {
+          const res = commitVisualRange(state);
+          state.statusLine = `${res.selected ? "Selected" : "Deselected"} ${res.count} worktree(s) in range`;
+          requestRender();
+          return;
         }
-        statusLine =
+        const current = state.visibleRecords[state.cursor];
+        if (current) {
+          if (state.selectedIds.has(current.id)) state.selectedIds.delete(current.id);
+          else state.selectedIds.add(current.id);
+          if (state.cursor < state.visibleRecords.length - 1) state.cursor++;
+          requestRender();
+        }
+        return;
+      }
+      if ((key.ctrl && key.name === "a") || str === "V") {
+        const res = toggleAllVisible(state);
+        state.statusLine =
+          res.count === 0
+            ? "No visible worktrees"
+            : `${res.selected ? "Selected" : "Deselected"} ${res.count} visible worktree(s)`;
+        requestRender();
+        return;
+      }
+      if (str === "a") {
+        const added = selectSafeVisible(state);
+        state.statusLine =
           added > 0
             ? `Selected ${added} safe worktree(s)`
             : "No additional safe worktrees in current view";
         requestRender();
         return;
       }
+      if (str === "i") {
+        const count = invertVisibleSelection(state);
+        state.statusLine = `Inverted selection in view (${count} selected)`;
+        requestRender();
+        return;
+      }
+      if (str === "m") {
+        const res = toggleRepoVisible(state);
+        if (res) {
+          state.statusLine = `${res.selected ? "Selected" : "Deselected"} ${res.count} item(s) in ${res.repoName}`;
+          requestRender();
+        }
+        return;
+      }
       if (str === "A") {
-        selectedIds.clear();
-        statusLine = "Cleared selection";
+        state.selectedIds.clear();
+        state.visualAnchor = null;
+        state.statusLine = "Cleared selection";
         requestRender();
         return;
       }
       if (str === "f") {
-        const nextIdx = (FILTER_ORDER.indexOf(filterMode) + 1) % FILTER_ORDER.length;
-        filterMode = FILTER_ORDER[nextIdx];
+        const nextIdx = (FILTER_ORDER.indexOf(state.filterMode) + 1) % FILTER_ORDER.length;
+        state.filterMode = FILTER_ORDER[nextIdx];
+        state.visualAnchor = null;
         refreshVisible();
         requestRender();
         return;
       }
       if (str === "s") {
-        const nextIdx = (SORT_ORDER.indexOf(sortField) + 1) % SORT_ORDER.length;
-        sortField = SORT_ORDER[nextIdx];
+        const nextIdx = (SORT_ORDER.indexOf(state.sortField) + 1) % SORT_ORDER.length;
+        state.sortField = SORT_ORDER[nextIdx];
+        state.visualAnchor = null;
         refreshVisible();
         requestRender();
         return;
       }
       if (str === "/") {
-        searchDraft = searchQuery;
+        searchQueryBeforeEdit = state.searchQuery;
+        searchDraft = state.searchQuery;
         screen = "search";
         requestRender();
         return;
@@ -680,7 +1072,7 @@ export async function runTui(options: TuiOptions): Promise<void> {
       if (str === "c") {
         activeTheme = activeTheme === "dark" ? "light" : "dark";
         UI = getTuiPalette(activeTheme);
-        statusLine = `Theme: ${activeTheme}`;
+        state.statusLine = `Theme: ${activeTheme}`;
         requestRender();
         return;
       }
@@ -688,14 +1080,14 @@ export async function runTui(options: TuiOptions): Promise<void> {
         void startScan();
         return;
       }
-      if (key.name === "return" || str === "d") {
-        if (selectedIds.size === 0) {
-          statusLine = "Nothing selected (Space to select, a to select safe)";
-          requestRender();
-          return;
-        }
-        confirmInput = "";
-        screen = "confirm";
+      if (
+        key.name === "return" ||
+        key.name === "enter" ||
+        str === "d" ||
+        key.name === "delete" ||
+        key.name === "backspace"
+      ) {
+        enterConfirm();
         requestRender();
       }
     };
