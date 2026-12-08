@@ -20,7 +20,7 @@ import {
 import { runTui } from "./tui.js";
 import type { ThemeMode, WorktreeRecord } from "./types.js";
 
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 
 interface ParsedArgs {
   command: "tui" | "scan" | "clean" | "config" | "help" | "version";
