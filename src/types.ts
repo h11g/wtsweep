@@ -102,3 +102,64 @@ export interface CleanSummary {
   freedBytes: number;
   branchesDeleted: string[];
 }
+
+export type BranchKind = "merged" | "gone" | "unmerged" | "checked-out";
+
+export interface DiscoveredRepo {
+  path: string;
+  gitDir: string;
+  name: string;
+  bare: boolean;
+}
+
+export interface BranchRecord {
+  id: string;
+  kind: BranchKind;
+  name: string;
+  repoPath: string;
+  repoName: string;
+  headSha: string | null;
+  isCurrent: boolean;
+  checkedOutPath: string | null;
+  isProtectedName: boolean;
+  upstream: string | null;
+  upstreamGone: boolean;
+  upstreamAhead: number | null;
+  upstreamBehind: number | null;
+  merged: boolean | null;
+  mergedInto: string | null;
+  aheadCount: number | null;
+  behindCount: number | null;
+  lastCommitSubject: string | null;
+  lastCommitTimeMs: number | null;
+  lastActiveMs: number | null;
+  safety: SafetyTier;
+  safetyReasons: string[];
+  sourceHint: string | null;
+}
+
+export interface BranchCleanOptions {
+  force: boolean;
+  dryRun: boolean;
+  pauseBetweenMs: number;
+  signal?: AbortSignal;
+  onProgress?: (event: BranchCleanProgressEvent) => void;
+}
+
+export interface BranchCleanItemResult {
+  record: BranchRecord;
+  status: "deleted" | "dry-run" | "skipped" | "failed";
+  method: string;
+  message?: string;
+}
+
+export type BranchCleanProgressEvent =
+  | { type: "start"; index: number; total: number; record: BranchRecord }
+  | { type: "finish"; index: number; total: number; result: BranchCleanItemResult };
+
+export interface BranchCleanSummary {
+  results: BranchCleanItemResult[];
+  deletedCount: number;
+  skippedCount: number;
+  failedCount: number;
+}

@@ -3,15 +3,21 @@ import { lstat, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_EXCLUDE_DIR_NAMES } from "./config.js";
 import { yieldToEventLoop } from "./exec.js";
-import type { RawDiscoveredWorktree, ScanProgressEvent } from "./types.js";
+import type { DiscoveredRepo, RawDiscoveredWorktree, ScanProgressEvent } from "./types.js";
 
 export interface DiscoveryOptions {
   roots: string[];
   excludes: string[];
   maxDepth: number;
   concurrency: number;
+  progressTarget?: "worktrees" | "repos";
   signal?: AbortSignal;
   onProgress?: (event: ScanProgressEvent) => void;
+}
+
+export interface WorkspaceDiscoveryResult {
+  worktrees: RawDiscoveredWorktree[];
+  repos: DiscoveredRepo[];
 }
 
 interface PendingDir {
@@ -103,14 +109,14 @@ function isExcluded(
 }
 
 /**
- * Discovers worktrees bidirectionally:
- * 1) Forward traversal across `roots` looking for linked `.git` files and main `.git` directories.
+ * Discovers worktrees and git repositories bidirectionally:
+ * 1) Forward traversal across `roots` looking for linked `.git` files and main `.git` directories (plus bare repos).
  * 2) Reverse lookup from every discovered repo's `.git/worktrees/*` metadata so worktrees
  *    living outside `roots` (or deleted/prunable ones) are always surfaced.
  */
-export async function discoverWorktrees(
+export async function discoverWorkspace(
   options: DiscoveryOptions,
-): Promise<RawDiscoveredWorktree[]> {
+): Promise<WorkspaceDiscoveryResult> {
   const excludeNames = new Set<string>(DEFAULT_EXCLUDE_DIR_NAMES);
   const excludePaths: string[] = [];
 
@@ -125,8 +131,22 @@ export async function discoverWorktrees(
   }
 
   const discovered = new Map<string, RawDiscoveredWorktree>();
+  const repos = new Map<string, DiscoveredRepo>();
   const visitedRealDirs = new Set<string>();
   const inspectedMainGitDirs = new Set<string>();
+
+  const addRepo = (repoPath: string, gitDir: string, bare: boolean) => {
+    const realRepoPath = safeRealpath(repoPath);
+    const realGitDir = safeRealpath(gitDir);
+    if (!repos.has(realGitDir)) {
+      repos.set(realGitDir, {
+        path: realRepoPath,
+        gitDir: realGitDir,
+        name: path.basename(realRepoPath) || realRepoPath,
+        bare,
+      });
+    }
+  };
 
   const addRecord = (record: RawDiscoveredWorktree) => {
     const existing = discovered.get(record.id);
@@ -248,9 +268,11 @@ export async function discoverWorktrees(
     const gitdirExists = existsSync(resolvedGitdir);
 
     if (gitdirExists && mainRepoPath && existsSync(mainRepoPath)) {
-      const mainGitDir = existsSync(path.join(mainRepoPath, ".git"))
+      const hasDotGitDir = existsSync(path.join(mainRepoPath, ".git"));
+      const mainGitDir = hasDotGitDir
         ? path.join(mainRepoPath, ".git")
         : mainRepoPath;
+      addRepo(mainRepoPath, mainGitDir, !hasDotGitDir);
       await inspectRepoWorktreesDir(mainGitDir, mainRepoPath);
 
       if (!discovered.has(`path:${canonicalWtPath}`)) {
@@ -344,7 +366,7 @@ export async function discoverWorktrees(
         options.onProgress?.({
           phase: "discovering",
           dirsScanned,
-          foundCount: discovered.size,
+          foundCount: options.progressTarget === "repos" ? repos.size : discovered.size,
           currentDir: dir,
         });
         // Brief yield so directory scanning stays gentle on the event loop & CPU
@@ -363,6 +385,7 @@ export async function discoverWorktrees(
       let looksLikeBareRepo = false;
       let hasHead = false;
       let hasObjects = false;
+      let hasRefs = false;
       let hasWorktreesDir = false;
 
       for (const entry of entries) {
@@ -373,6 +396,7 @@ export async function discoverWorktrees(
             isLinkedWorktreeDir = true;
             await inspectDotGitFile(dir, dotGitPath);
           } else if (entry.isDirectory()) {
+            addRepo(dir, dotGitPath, false);
             await inspectRepoWorktreesDir(dotGitPath, dir);
           } else if (entry.isSymbolicLink()) {
             try {
@@ -381,6 +405,7 @@ export async function discoverWorktrees(
                 isLinkedWorktreeDir = true;
                 await inspectDotGitFile(dir, dotGitPath);
               } else if (st.isDirectory()) {
+                addRepo(dir, dotGitPath, false);
                 await inspectRepoWorktreesDir(dotGitPath, dir);
               }
             } catch {
@@ -391,14 +416,19 @@ export async function discoverWorktrees(
           hasHead = true;
         } else if (entry.name === "objects" && entry.isDirectory()) {
           hasObjects = true;
+        } else if (entry.name === "refs" && entry.isDirectory()) {
+          hasRefs = true;
         } else if (entry.name === "worktrees" && entry.isDirectory()) {
           hasWorktreesDir = true;
         }
       }
 
-      looksLikeBareRepo = !hasDotGit && hasHead && hasObjects && hasWorktreesDir;
+      looksLikeBareRepo = !hasDotGit && hasHead && hasObjects && (hasRefs || hasWorktreesDir);
       if (looksLikeBareRepo) {
-        await inspectRepoWorktreesDir(dir, dir);
+        addRepo(dir, dir, true);
+        if (hasWorktreesDir) {
+          await inspectRepoWorktreesDir(dir, dir);
+        }
       }
 
       if (depth >= options.maxDepth || looksLikeBareRepo) {
@@ -428,9 +458,24 @@ export async function discoverWorktrees(
   options.onProgress?.({
     phase: "discovering",
     dirsScanned,
-    foundCount: discovered.size,
+    foundCount: options.progressTarget === "repos" ? repos.size : discovered.size,
     currentDir: "",
   });
 
-  return Array.from(discovered.values()).sort((a, b) => a.path.localeCompare(b.path));
+  return {
+    worktrees: Array.from(discovered.values()).sort((a, b) => a.path.localeCompare(b.path)),
+    repos: Array.from(repos.values()).sort((a, b) => a.path.localeCompare(b.path)),
+  };
+}
+
+export async function discoverWorktrees(
+  options: DiscoveryOptions,
+): Promise<RawDiscoveredWorktree[]> {
+  return (await discoverWorkspace(options)).worktrees;
+}
+
+export async function discoverRepositories(
+  options: DiscoveryOptions,
+): Promise<DiscoveredRepo[]> {
+  return (await discoverWorkspace({ ...options, progressTarget: "repos" })).repos;
 }

@@ -2,11 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { truncateMiddle } from "../src/format.js";
 import {
   commitVisualRange,
+  createBranchListState,
   createListState,
   fitAnsiLine,
   getVisualRangeBounds,
   invertVisibleSelection,
+  pruneCleanedBranches,
   pruneCleanedRecords,
+  refreshBranchVisibleState,
   refreshVisibleState,
   resolveCleanTargets,
   selectSafeVisible,
@@ -14,7 +17,13 @@ import {
   toggleAllVisible,
   toggleRepoVisible,
 } from "../src/tui.js";
-import type { CleanItemResult, SafetyTier, WorktreeRecord } from "../src/types.js";
+import type {
+  BranchCleanItemResult,
+  BranchRecord,
+  CleanItemResult,
+  SafetyTier,
+  WorktreeRecord,
+} from "../src/types.js";
 
 function stripAnsi(s: string): string {
   return s.replace(/\x1b\[[0-9;]*m/g, "");
@@ -213,5 +222,68 @@ describe("TUI quick selection and deletion helpers", () => {
     expect(state.allRecords.map((r) => r.id)).toEqual(["w2", "w3"]);
     expect(state.visibleRecords.map((r) => r.id)).toEqual(["w2", "w3"]);
     expect([...state.selectedIds]).toEqual(["w2", "w3"]);
+  });
+
+  test("branch list state supports generic selection, repo toggle, and pruning", () => {
+    const makeBranch = (
+      id: string,
+      repo: string,
+      safety: SafetyTier,
+    ): BranchRecord => ({
+      id,
+      kind: safety === "safe" ? "merged" : safety === "caution" ? "gone" : "unmerged",
+      name: `feat/${id}`,
+      repoPath: `/tmp/${repo}`,
+      repoName: repo,
+      headSha: "abc1234",
+      isCurrent: false,
+      checkedOutPath: null,
+      isProtectedName: false,
+      upstream: null,
+      upstreamGone: safety === "caution",
+      upstreamAhead: null,
+      upstreamBehind: null,
+      merged: safety === "safe",
+      mergedInto: safety === "safe" ? "main" : null,
+      aheadCount: safety === "danger" ? 2 : 0,
+      behindCount: 0,
+      lastCommitSubject: "branch commit",
+      lastCommitTimeMs: 1_700_000_000_000,
+      lastActiveMs: 1_700_000_000_000,
+      safety,
+      safetyReasons: [safety],
+      sourceHint: null,
+    });
+
+    const state = createBranchListState();
+    const b1 = makeBranch("b1", "repo-a", "safe");
+    const b2 = makeBranch("b2", "repo-a", "caution");
+    const b3 = makeBranch("b3", "repo-b", "danger");
+    state.allRecords = [b1, b2, b3];
+    refreshBranchVisibleState(state);
+
+    expect(selectSafeVisible(state)).toBe(1);
+    expect([...state.selectedIds]).toEqual(["b1"]);
+
+    state.selectedIds.clear();
+    state.cursor = 0; // repo-a
+    expect(toggleRepoVisible(state)).toEqual({
+      repoName: "repo-a",
+      count: 2,
+      selected: true,
+    });
+    expect([...state.selectedIds]).toEqual(["b1", "b2"]);
+
+    const resolved = resolveCleanTargets(state);
+    expect(resolved.fromCursor).toBe(false);
+    expect(resolved.targets.map((b) => b.id)).toEqual(["b1", "b2"]);
+
+    const results: BranchCleanItemResult[] = [
+      { record: b1, status: "deleted", method: "git branch -d" },
+      { record: b2, status: "failed", method: "error", message: "failed" },
+    ];
+    expect(pruneCleanedBranches(state, results)).toBe(1);
+    expect(state.allRecords.map((b) => b.id)).toEqual(["b2", "b3"]);
+    expect([...state.selectedIds]).toEqual(["b2"]);
   });
 });

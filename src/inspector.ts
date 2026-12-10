@@ -87,7 +87,7 @@ async function readHeadMetadata(gitdir: string | null): Promise<{
   return { branch: null, headSha: null, detached: false };
 }
 
-async function resolveDefaultBaseRef(
+export async function resolveDefaultBaseRef(
   mainRepoPath: string,
   cache: Map<string, string | null>,
   signal?: AbortSignal,

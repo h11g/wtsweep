@@ -1,7 +1,7 @@
 import os from "node:os";
 import path from "node:path";
 import { detectThemeFromEnv, type ResolvedTheme } from "./theme.js";
-import type { SafetyTier, WorktreeRecord } from "./types.js";
+import type { BranchRecord, SafetyTier, WorktreeRecord } from "./types.js";
 
 const useColor =
   process.stdout.isTTY &&
@@ -192,6 +192,96 @@ export function formatTable(
   lines.push("");
   lines.push(
     `Total: ${records.length} worktrees (safe: ${safeCount}, caution: ${cautionCount}, danger: ${dangerCount}) | Disk usage: ${hasUnknownSizes && totalBytes === 0 ? "skipped (--no-size)" : formatBytes(totalBytes)}`,
+  );
+
+  return lines.join("\n");
+}
+
+export function branchStatusSummary(record: BranchRecord): string {
+  if (record.checkedOutPath !== null) {
+    return record.isCurrent ? "checked-out" : "checked-out (wt)";
+  }
+
+  const parts: string[] = [];
+  if (record.merged === true) {
+    parts.push("merged");
+  } else if (record.merged === false) {
+    parts.push("unmerged");
+  } else {
+    parts.push("unknown");
+  }
+
+  if (record.upstreamGone) {
+    parts.push("gone");
+  } else if (
+    record.upstream &&
+    record.merged === false &&
+    (record.upstreamAhead === null || record.upstreamAhead === 0)
+  ) {
+    parts.push("synced");
+  }
+
+  if (record.upstreamAhead && record.upstreamAhead > 0) {
+    parts.push(`↑${record.upstreamAhead}`);
+  } else if (record.merged === false && record.aheadCount && record.aheadCount > 0) {
+    parts.push(`ahead:${record.aheadCount}`);
+  }
+
+  return parts.join(" ");
+}
+
+export function formatBranchTable(
+  records: readonly BranchRecord[],
+  themeHint?: ResolvedTheme,
+): string {
+  if (records.length === 0) {
+    return "No local branches found.";
+  }
+
+  const theme = themeHint ?? detectThemeFromEnv() ?? "dark";
+
+  const headers = ["SAFETY", "KIND", "REPO", "BRANCH", "STATE", "AGE", "UPSTREAM", "COMMIT"];
+  const rows = records.map((r) => [
+    r.safety.toUpperCase(),
+    r.kind,
+    r.repoName,
+    r.name,
+    branchStatusSummary(r),
+    formatRelativeTime(r.lastActiveMs),
+    r.upstream ? `${r.upstream}${r.upstreamGone ? " [gone]" : ""}` : "-",
+    r.lastCommitSubject ?? (r.headSha ? `@${r.headSha}` : "-"),
+  ]);
+
+  const widths = headers.map((h, i) =>
+    Math.min(
+      i === 7 ? 52 : 28,
+      Math.max(h.length, ...rows.map((row) => row[i].length)),
+    ),
+  );
+
+  const formatRow = (cols: string[]) =>
+    cols.map((col, idx) => padRight(truncate(col, widths[idx]), widths[idx])).join("  ");
+
+  const lines = [
+    formatRow(headers),
+    widths.map((w) => "-".repeat(w)).join("  "),
+    ...rows.map((row) => {
+      const line = formatRow(row);
+      if (!useColor) return line;
+      const tier = row[0].toLowerCase() as SafetyTier;
+      const color = tableTierColor(tier, theme);
+      return `${color}${padRight(row[0], widths[0])}${ansi.reset}${line.slice(widths[0])}`;
+    }),
+  ];
+
+  const safeCount = records.filter((r) => r.safety === "safe").length;
+  const cautionCount = records.filter((r) => r.safety === "caution").length;
+  const dangerCount = records.filter((r) => r.safety === "danger").length;
+  const repoCount = new Set(records.map((r) => r.repoPath)).size;
+
+  lines.push("");
+  lines.push(
+    `Total: ${records.length} branches (safe: ${safeCount}, caution: ${cautionCount}, danger: ${dangerCount}) across ${repoCount} repo(s)`,
   );
 
   return lines.join("\n");
