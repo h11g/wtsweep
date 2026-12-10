@@ -3759,7 +3759,7 @@ function flushFrame(lines, rows, _cols) {
 }
 
 // src/cli.ts
-var VERSION = "1.1.0";
+var VERSION = "1.2.0";
 var VALID_FILTERS = new Set([
   "all",
   "safe",
