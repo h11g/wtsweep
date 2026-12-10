@@ -16,6 +16,10 @@ AI coding tools and local workflows often leave behind worktrees in hidden folde
   - **Safe (`● safe`)**: `prunable` metadata or clean & merged into the repository's default branch.
   - **Caution (`◐ warn`)**: clean but unmerged, ahead of upstream/base, or `orphan` directories.
   - **Danger (`▲ risk`)**: uncommitted changes (`dirty`) or `locked`. Never auto-selected; requires typing `FORCE` in the TUI or passing `--force` in the CLI.
+- **Local Branch Cleanup (Worktree Parity)**
+  - Discovers local Git repositories (including bare repos) alongside worktrees and inspects non-default local branches.
+  - Classifies branch safety: **Safe (`● safe`)** for branches merged into the repo's default branch, **Caution (`◐ warn`)** for gone upstreams (e.g. squash-merged PRs) or unmerged branches synced with upstream, and **Danger (`▲ risk`)** for branches with unpushed/local-only commits, protected names, or branches currently checked out (checked-out branches are always skipped).
+  - Switch live between **Worktrees** and **Branches** in the TUI with `Tab`, `1`, or `2`, or run `wtsweep branches [scan|clean]` from scripts.
 - **Low-CPU, Gentle Execution**
   - Runs background git & `du` processes with `nice -n 15` on POSIX.
   - Aborts background disk sizing as soon as cleanup starts.
@@ -93,11 +97,12 @@ wts
 | `m` | Select or deselect all visible items in the current repo |
 | `i` | Invert selection in current view |
 | `A` | Clear all selections |
-| `f` | Cycle filter (`all`, `safe`, `caution`, `danger`, `dirty`, `prunable`, `orphan`) |
-| `s` | Cycle sort (`safety`, `size`, `age`, `repo`, `path`) |
+| `f` | Cycle filter (Worktrees: `all`, `safe`, `caution`, `danger`, `dirty`, `prunable`, `orphan`; Branches: `all`, `safe`, `caution`, `danger`, `merged`, `gone`, `unmerged`, `checked-out`) |
+| `s` | Cycle sort (Worktrees: `safety`, `size`, `age`, `repo`, `path`; Branches: `safety`, `age`, `repo`, `name`) |
 | `/` | Live search by path, repo, branch, or source hint (`Esc` to clear) |
-| `t` | Toggle Trash mode (`--trash`) |
-| `b` | Toggle deleting merged local branches (`git branch -d`) |
+| `Tab` / `1` / `2` | Switch between **Worktrees** and **Branches** modes |
+| `t` | Toggle Trash mode (`--trash`, worktrees mode) |
+| `b` | Toggle deleting merged local branches (`git branch -d`, worktrees mode) |
 | `c` | Toggle `dark` / `light` color theme |
 | `r` | Rescan |
 | `Enter`, `d`, or `Del` | Review & confirm cleanup (targets selection, visual range, or current row) |
@@ -121,6 +126,19 @@ wtsweep clean --only-safe --trash --delete-branches --yes
 
 # Clean only stale `.git/worktrees` metadata where the folder is already gone
 wtsweep clean --filter prunable --yes
+
+# Launch TUI directly in Branches mode
+wtsweep branches
+
+# Scan local branches across discovered repositories
+wtsweep branches scan --root ~/Projects
+
+# Preview or clean merged local branches older than 14 days
+wtsweep branches clean --only-safe --older-than 14d --dry-run
+wtsweep branches clean --only-safe --yes
+
+# Preview cleaning branches whose remote upstream is gone (e.g. squash-merged PRs)
+wtsweep branches clean --filter gone --dry-run
 ```
 
 ### Configuration (`~/.config/wtsweep/config.json`)
@@ -156,16 +174,16 @@ wtsweep config set defaultTrash true
 | `-x, --exclude <name-or-path>` | Extra directory name or path prefix to skip (repeatable) |
 | `--max-depth <n>` | Max directory traversal depth (default: `12`) |
 | `--no-size` | Skip disk usage estimation for faster scans |
-| `--filter <mode>` | `all \| safe \| caution \| danger \| dirty \| prunable \| orphan` |
-| `--sort <field>` | `safety \| size \| age \| repo \| path` |
+| `--filter <mode>` | Worktrees: `all \| safe \| caution \| danger \| dirty \| prunable \| orphan`<br>Branches: `all \| safe \| caution \| danger \| merged \| gone \| unmerged \| checked-out` |
+| `--sort <field>` | Worktrees: `safety \| size \| age \| repo \| path`<br>Branches: `safety \| age \| repo \| name` |
 | `--theme <mode>` | `auto \| dark \| light` (default: `auto`) |
 | `-m, --match <text>` | Case-insensitive substring filter |
 | `--older-than <duration>` | Filter by age (`12h`, `7d`, `2w`, etc.) |
 | `--only-safe` | Shorthand for `--filter safe` |
 | `--trash` | Move directories to OS Trash (`O(1)` atomic rename on same filesystem; macOS/Linux) |
 | `--delete-branches` | Delete merged local branches after pruning (`git branch -d`) |
-| `-f, --force` | Allow deleting `dirty` or `locked` worktrees |
-| `-n, --dry-run` | Preview planned cleanup without modifying disk |
+| `-f, --force` | Allow deleting `dirty` / `locked` worktrees or `danger` (unmerged/protected) branches |
+| `-n, --dry-run` | Preview planned cleanup without modifying disk or git refs |
 | `-y, --yes` | Confirm non-interactive cleanup |
 | `--pause-ms <ms>` | Pause between deletions in ms (default: `50`) |
 | `--json` | Output structured JSON |

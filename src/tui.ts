@@ -1,7 +1,16 @@
 import readline from "node:readline";
-import { cleanWorktrees } from "./cleaner.js";
-import { discoverWorktrees } from "./discovery.js";
 import {
+  cleanBranches,
+  filterBranches,
+  inspectBranches,
+  sortBranches,
+  type BranchFilterMode,
+  type BranchSortField,
+} from "./branches.js";
+import { cleanWorktrees } from "./cleaner.js";
+import { discoverWorkspace } from "./discovery.js";
+import {
+  branchStatusSummary,
   formatBytes,
   formatRelativeTime,
   padLeft,
@@ -14,11 +23,36 @@ import {
 import { computeSizesInBackground, inspectWorktrees } from "./inspector.js";
 import { filterRecords, sortRecords, type FilterMode, type SortField } from "./safety.js";
 import { getTuiPalette, resolveTerminalTheme, type ResolvedTheme } from "./theme.js";
-import type { CleanItemResult, CleanSummary, ThemeMode, WorktreeRecord, WtsweepConfig } from "./types.js";
+import type {
+  BranchCleanItemResult,
+  BranchCleanSummary,
+  BranchRecord,
+  CleanItemResult,
+  CleanSummary,
+  DiscoveredRepo,
+  RawDiscoveredWorktree,
+  SafetyTier,
+  ThemeMode,
+  WorktreeRecord,
+  WtsweepConfig,
+} from "./types.js";
 
 const FILTER_ORDER: FilterMode[] = ["all", "safe", "caution", "danger", "dirty", "prunable", "orphan"];
 const SORT_ORDER: SortField[] = ["safety", "size", "age", "repo", "path"];
+const BRANCH_FILTER_ORDER: BranchFilterMode[] = [
+  "all",
+  "safe",
+  "caution",
+  "danger",
+  "merged",
+  "gone",
+  "unmerged",
+  "checked-out",
+];
+const BRANCH_SORT_ORDER: BranchSortField[] = ["safety", "age", "repo", "name"];
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+export type TuiMode = "worktrees" | "branches";
 
 export interface TuiOptions {
   roots: string[];
@@ -28,21 +62,39 @@ export interface TuiOptions {
   initialDeleteBranches: boolean;
   computeSize: boolean;
   theme: ThemeMode;
+  initialMode?: TuiMode;
 }
 
 type UiScreen = "loading" | "list" | "search" | "help" | "confirm" | "cleaning" | "summary";
 
-export interface TuiListState {
-  allRecords: WorktreeRecord[];
-  visibleRecords: WorktreeRecord[];
+export interface SelectableItem {
+  id: string;
+  safety: SafetyTier;
+  mainRepoPath?: string | null;
+  mainRepoName?: string;
+  repoPath?: string;
+  repoName?: string;
+}
+
+export interface SelectableListState<T extends SelectableItem> {
+  allRecords: T[];
+  visibleRecords: T[];
   selectedIds: Set<string>;
   cursor: number;
   scrollOffset: number;
   visualAnchor: number | null;
-  filterMode: FilterMode;
-  sortField: SortField;
   searchQuery: string;
   statusLine: string;
+}
+
+export interface TuiListState extends SelectableListState<WorktreeRecord> {
+  filterMode: FilterMode;
+  sortField: SortField;
+}
+
+export interface TuiBranchListState extends SelectableListState<BranchRecord> {
+  filterMode: BranchFilterMode;
+  sortField: BranchSortField;
 }
 
 export function createListState(): TuiListState {
@@ -60,9 +112,22 @@ export function createListState(): TuiListState {
   };
 }
 
-export function refreshVisibleState(state: TuiListState): void {
-  const filtered = filterRecords(state.allRecords, { mode: state.filterMode, query: state.searchQuery });
-  state.visibleRecords = sortRecords(filtered, state.sortField);
+export function createBranchListState(): TuiBranchListState {
+  return {
+    allRecords: [],
+    visibleRecords: [],
+    selectedIds: new Set<string>(),
+    cursor: 0,
+    scrollOffset: 0,
+    visualAnchor: null,
+    filterMode: "all",
+    sortField: "safety",
+    searchQuery: "",
+    statusLine: "Initializing branch scan...",
+  };
+}
+
+function clampListView<T extends SelectableItem>(state: SelectableListState<T>): void {
   if (state.visibleRecords.length === 0) {
     state.cursor = 0;
     state.scrollOffset = 0;
@@ -73,6 +138,18 @@ export function refreshVisibleState(state: TuiListState): void {
       state.visualAnchor = Math.max(0, Math.min(state.visualAnchor, state.visibleRecords.length - 1));
     }
   }
+}
+
+export function refreshVisibleState(state: TuiListState): void {
+  const filtered = filterRecords(state.allRecords, { mode: state.filterMode, query: state.searchQuery });
+  state.visibleRecords = sortRecords(filtered, state.sortField);
+  clampListView(state);
+}
+
+export function refreshBranchVisibleState(state: TuiBranchListState): void {
+  const filtered = filterBranches(state.allRecords, { mode: state.filterMode, query: state.searchQuery });
+  state.visibleRecords = sortBranches(filtered, state.sortField);
+  clampListView(state);
 }
 
 export function getVisualRangeBounds(
@@ -93,7 +170,9 @@ export function getVisualRangeBounds(
  * Commits the active visual range into `selectedIds` using a smart toggle:
  * if every item in the range is already selected, deselects the range; otherwise selects all of them.
  */
-export function commitVisualRange(state: TuiListState): { count: number; selected: boolean } {
+export function commitVisualRange<T extends SelectableItem>(
+  state: SelectableListState<T>,
+): { count: number; selected: boolean } {
   const bounds = getVisualRangeBounds(state.visualAnchor, state.cursor, state.visibleRecords.length);
   state.visualAnchor = null;
   if (!bounds) return { count: 0, selected: false };
@@ -111,7 +190,10 @@ export function commitVisualRange(state: TuiListState): { count: number; selecte
  * Selects the current row, moves the cursor one step in `delta`, and selects the destination row.
  * When visual range mode is active, simply extends/moves the cursor without mutating `selectedIds`.
  */
-export function stepSelect(state: TuiListState, delta: -1 | 1): void {
+export function stepSelect<T extends SelectableItem>(
+  state: SelectableListState<T>,
+  delta: -1 | 1,
+): void {
   const len = state.visibleRecords.length;
   if (len === 0) return;
 
@@ -127,7 +209,9 @@ export function stepSelect(state: TuiListState, delta: -1 | 1): void {
   if (next) state.selectedIds.add(next.id);
 }
 
-export function selectSafeVisible(state: TuiListState): number {
+export function selectSafeVisible<T extends SelectableItem>(
+  state: SelectableListState<T>,
+): number {
   let added = 0;
   for (const rec of state.visibleRecords) {
     if (rec.safety === "safe" && !state.selectedIds.has(rec.id)) {
@@ -138,7 +222,9 @@ export function selectSafeVisible(state: TuiListState): number {
   return added;
 }
 
-export function toggleAllVisible(state: TuiListState): { count: number; selected: boolean } {
+export function toggleAllVisible<T extends SelectableItem>(
+  state: SelectableListState<T>,
+): { count: number; selected: boolean } {
   state.visualAnchor = null;
   if (state.visibleRecords.length === 0) return { count: 0, selected: false };
   const allSelected = state.visibleRecords.every((rec) => state.selectedIds.has(rec.id));
@@ -149,7 +235,9 @@ export function toggleAllVisible(state: TuiListState): { count: number; selected
   return { count: state.visibleRecords.length, selected: !allSelected };
 }
 
-export function invertVisibleSelection(state: TuiListState): number {
+export function invertVisibleSelection<T extends SelectableItem>(
+  state: SelectableListState<T>,
+): number {
   state.visualAnchor = null;
   let selectedCount = 0;
   for (const rec of state.visibleRecords) {
@@ -163,23 +251,29 @@ export function invertVisibleSelection(state: TuiListState): number {
   return selectedCount;
 }
 
-export function toggleRepoVisible(
-  state: TuiListState,
+function getRepoKey(item: SelectableItem): string {
+  return item.mainRepoPath ?? item.repoPath ?? item.mainRepoName ?? item.repoName ?? "";
+}
+
+function getRepoDisplayName(item: SelectableItem): string {
+  return item.mainRepoName ?? item.repoName ?? "<unknown>";
+}
+
+export function toggleRepoVisible<T extends SelectableItem>(
+  state: SelectableListState<T>,
 ): { repoName: string; count: number; selected: boolean } | null {
   const current = state.visibleRecords[state.cursor];
   if (!current) return null;
 
   state.visualAnchor = null;
-  const repoKey = current.mainRepoPath ?? current.mainRepoName;
-  const matching = state.visibleRecords.filter(
-    (rec) => (rec.mainRepoPath ?? rec.mainRepoName) === repoKey,
-  );
+  const repoKey = getRepoKey(current);
+  const matching = state.visibleRecords.filter((rec) => getRepoKey(rec) === repoKey);
   const allSelected = matching.every((rec) => state.selectedIds.has(rec.id));
   for (const rec of matching) {
     if (allSelected) state.selectedIds.delete(rec.id);
     else state.selectedIds.add(rec.id);
   }
-  return { repoName: current.mainRepoName, count: matching.length, selected: !allSelected };
+  return { repoName: getRepoDisplayName(current), count: matching.length, selected: !allSelected };
 }
 
 /**
@@ -188,9 +282,9 @@ export function toggleRepoVisible(
  * 2) Existing `selectedIds` if non-empty.
  * 3) Fallback to the single row under the cursor (`fromCursor: true`) without mutating `selectedIds`.
  */
-export function resolveCleanTargets(
-  state: TuiListState,
-): { targets: WorktreeRecord[]; fromCursor: boolean } {
+export function resolveCleanTargets<T extends SelectableItem>(
+  state: SelectableListState<T>,
+): { targets: T[]; fromCursor: boolean } {
   const bounds = getVisualRangeBounds(state.visualAnchor, state.cursor, state.visibleRecords.length);
   if (bounds) {
     for (const rec of state.visibleRecords.slice(bounds.start, bounds.end + 1)) {
@@ -235,6 +329,27 @@ export function pruneCleanedRecords(
   return removedIds.size;
 }
 
+export function pruneCleanedBranches(
+  state: TuiBranchListState,
+  results: readonly BranchCleanItemResult[],
+): number {
+  const removedIds = new Set<string>();
+  for (const item of results) {
+    if (item.status === "deleted") {
+      removedIds.add(item.record.id);
+    }
+  }
+  if (removedIds.size > 0) {
+    state.allRecords = state.allRecords.filter((rec) => !removedIds.has(rec.id));
+    for (const id of removedIds) {
+      state.selectedIds.delete(id);
+    }
+  }
+  state.visualAnchor = null;
+  refreshBranchVisibleState(state);
+  return removedIds.size;
+}
+
 export async function runTui(options: TuiOptions): Promise<void> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     throw new Error("Interactive TUI requires a TTY terminal. Use `wtsweep scan` or `wtsweep clean` in scripts.");
@@ -243,21 +358,33 @@ export async function runTui(options: TuiOptions): Promise<void> {
   let activeTheme: ResolvedTheme = await resolveTerminalTheme(options.theme);
   let UI = getTuiPalette(activeTheme);
 
+  let mode: TuiMode = options.initialMode ?? "worktrees";
   let screen: UiScreen = "loading";
-  const state = createListState();
+  const wtState = createListState();
+  const brState = createBranchListState();
+  let cachedWorktrees: RawDiscoveredWorktree[] = [];
+  let cachedRepos: DiscoveredRepo[] = [];
+  let wtLoaded = false;
+  let brLoaded = false;
   let spinnerTick = 0;
 
   let searchDraft = "";
   let searchQueryBeforeEdit = "";
   let trashMode = options.initialTrash;
   let deleteBranches = options.initialDeleteBranches;
-  let confirmTargets: WorktreeRecord[] = [];
+  let confirmMode: TuiMode = mode;
+  let confirmWorktreeTargets: WorktreeRecord[] = [];
+  let confirmBranchTargets: BranchRecord[] = [];
   let confirmFromCursor = false;
   let confirmInput = "";
   let sizingProgress = { completed: 0, total: 0, active: false };
+  let cleanMode: TuiMode = mode;
   let cleanProgress = { index: 0, total: 0, currentPath: "" };
   let cleanResults: CleanItemResult[] = [];
   let cleanSummary: CleanSummary | null = null;
+  let branchCleanProgress = { index: 0, total: 0, currentBranch: "" };
+  let branchCleanResults: BranchCleanItemResult[] = [];
+  let branchCleanSummary: BranchCleanSummary | null = null;
 
   let scanAbort: AbortController | null = null;
   let sizeAbort: AbortController | null = null;
@@ -273,8 +400,15 @@ export async function runTui(options: TuiOptions): Promise<void> {
   }, 120);
   spinnerTimer.unref();
 
-  const refreshVisible = () => {
-    refreshVisibleState(state);
+  const activeState = (): SelectableListState<SelectableItem> =>
+    mode === "worktrees" ? wtState : brState;
+
+  const refreshActiveVisible = () => {
+    if (mode === "worktrees") {
+      refreshVisibleState(wtState);
+    } else {
+      refreshBranchVisibleState(brState);
+    }
   };
 
   const requestRender = () => {
@@ -286,95 +420,182 @@ export async function runTui(options: TuiOptions): Promise<void> {
     });
   };
 
+  const loadWorktrees = async (signal: AbortSignal) => {
+    screen = "loading";
+    wtState.statusLine = `Inspecting ${cachedWorktrees.length} worktree(s)...`;
+    requestRender();
+
+    wtState.allRecords = await inspectWorktrees(cachedWorktrees, {
+      concurrency: options.config.scanConcurrency,
+      signal,
+      onProgress: (ev) => {
+        if (ev.phase === "inspecting") {
+          wtState.statusLine = `Inspecting git status (${ev.completed}/${ev.total}): ${truncateMiddle(shortenHome(ev.currentPath), 48)}`;
+          requestRender();
+        }
+      },
+    });
+
+    if (signal.aborted) return;
+    wtLoaded = true;
+    refreshVisibleState(wtState);
+    screen = "list";
+    wtState.statusLine = "Scan complete";
+    requestRender();
+
+    if (options.computeSize && wtState.allRecords.some((r) => r.kind !== "prunable")) {
+      const sizeTargets = wtState.allRecords.filter((r) => r.kind !== "prunable");
+      sizingProgress = { completed: 0, total: sizeTargets.length, active: true };
+      requestRender();
+
+      void computeSizesInBackground(wtState.allRecords, {
+        concurrency: options.config.sizeConcurrency,
+        signal: sizeAbort!.signal,
+        onUpdate: (_rec, completed, total) => {
+          sizingProgress = { completed, total, active: completed < total };
+          if (wtState.sortField === "size" && wtState.visualAnchor === null) {
+            refreshVisibleState(wtState);
+          }
+          requestRender();
+        },
+      }).then(() => {
+        sizingProgress.active = false;
+        if (wtState.sortField === "size" && wtState.visualAnchor === null) {
+          refreshVisibleState(wtState);
+        }
+        requestRender();
+      });
+    }
+  };
+
+  const loadBranches = async (signal: AbortSignal) => {
+    screen = "loading";
+    brState.statusLine = `Inspecting branches across ${cachedRepos.length} repo(s)...`;
+    requestRender();
+
+    brState.allRecords = await inspectBranches(cachedRepos, {
+      concurrency: options.config.scanConcurrency,
+      signal,
+      onProgress: (ev) => {
+        if (ev.phase === "inspecting") {
+          brState.statusLine = `Inspecting branches (${ev.completed}/${ev.total}): ${truncateMiddle(shortenHome(ev.currentPath), 48)}`;
+          requestRender();
+        }
+      },
+    });
+
+    if (signal.aborted) return;
+    brLoaded = true;
+    refreshBranchVisibleState(brState);
+    screen = "list";
+    brState.statusLine = "Scan complete";
+    requestRender();
+  };
+
   const startScan = async () => {
     scanAbort?.abort();
     sizeAbort?.abort();
     scanAbort = new AbortController();
     sizeAbort = new AbortController();
+    const signal = scanAbort.signal;
 
     screen = "loading";
-    state.allRecords = [];
-    state.visibleRecords = [];
-    state.selectedIds.clear();
-    state.cursor = 0;
-    state.scrollOffset = 0;
-    state.visualAnchor = null;
-    confirmTargets = [];
+    wtState.allRecords = [];
+    wtState.visibleRecords = [];
+    wtState.selectedIds.clear();
+    wtState.cursor = 0;
+    wtState.scrollOffset = 0;
+    wtState.visualAnchor = null;
+    brState.allRecords = [];
+    brState.visibleRecords = [];
+    brState.selectedIds.clear();
+    brState.cursor = 0;
+    brState.scrollOffset = 0;
+    brState.visualAnchor = null;
+    cachedWorktrees = [];
+    cachedRepos = [];
+    wtLoaded = false;
+    brLoaded = false;
+    confirmWorktreeTargets = [];
+    confirmBranchTargets = [];
     confirmFromCursor = false;
     sizingProgress = { completed: 0, total: 0, active: false };
-    state.statusLine = "Scanning directories for git worktrees...";
+    activeState().statusLine =
+      mode === "branches"
+        ? "Scanning directories for git repositories..."
+        : "Scanning directories for git worktrees...";
     requestRender();
 
     try {
-      const discovered = await discoverWorktrees({
+      const workspace = await discoverWorkspace({
         roots: options.roots,
         excludes: options.excludes,
         maxDepth: options.config.maxDepth,
         concurrency: options.config.scanConcurrency,
-        signal: scanAbort.signal,
+        progressTarget: mode === "branches" ? "repos" : "worktrees",
+        signal,
         onProgress: (ev) => {
           if (ev.phase === "discovering") {
-            state.statusLine = `Dirs scanned: ${ev.dirsScanned} │ Found: ${ev.foundCount} │ ${truncateMiddle(shortenHome(ev.currentDir), 48)}`;
+            activeState().statusLine = `Dirs scanned: ${ev.dirsScanned} │ Found: ${ev.foundCount} │ ${truncateMiddle(shortenHome(ev.currentDir), 48)}`;
             requestRender();
           }
         },
       });
 
-      if (scanAbort.signal.aborted) return;
-      state.statusLine = `Inspecting ${discovered.length} worktree(s)...`;
-      requestRender();
+      if (signal.aborted) return;
+      cachedWorktrees = workspace.worktrees;
+      cachedRepos = workspace.repos;
 
-      state.allRecords = await inspectWorktrees(discovered, {
-        concurrency: options.config.scanConcurrency,
-        signal: scanAbort.signal,
-        onProgress: (ev) => {
-          if (ev.phase === "inspecting") {
-            state.statusLine = `Inspecting git status (${ev.completed}/${ev.total}): ${truncateMiddle(shortenHome(ev.currentPath), 48)}`;
-            requestRender();
-          }
-        },
-      });
-
-      if (scanAbort.signal.aborted) return;
-      refreshVisible();
-      screen = "list";
-      state.statusLine = `Scan complete`;
-      requestRender();
-
-      if (options.computeSize && state.allRecords.some((r) => r.kind !== "prunable")) {
-        const sizeTargets = state.allRecords.filter((r) => r.kind !== "prunable");
-        sizingProgress = { completed: 0, total: sizeTargets.length, active: true };
-        requestRender();
-
-        void computeSizesInBackground(state.allRecords, {
-          concurrency: options.config.sizeConcurrency,
-          signal: sizeAbort.signal,
-          onUpdate: (_rec, completed, total) => {
-            sizingProgress = { completed, total, active: completed < total };
-            if (state.sortField === "size" && state.visualAnchor === null) refreshVisible();
-            requestRender();
-          },
-        }).then(() => {
-          sizingProgress.active = false;
-          if (state.sortField === "size" && state.visualAnchor === null) refreshVisible();
-          requestRender();
-        });
+      if (mode === "worktrees") {
+        await loadWorktrees(signal);
+      } else {
+        await loadBranches(signal);
       }
     } catch (err) {
-      if (!scanAbort.signal.aborted) {
+      if (!signal.aborted) {
         screen = "list";
-        state.statusLine = `Scan error: ${err instanceof Error ? err.message : String(err)}`;
+        activeState().statusLine = `Scan error: ${err instanceof Error ? err.message : String(err)}`;
         requestRender();
       }
     }
   };
 
-  const getSelectedRecords = (): WorktreeRecord[] =>
-    state.allRecords.filter((r) => state.selectedIds.has(r.id));
+  const switchMode = async (nextMode: TuiMode) => {
+    if (mode === nextMode) return;
+    mode = nextMode;
+    const loaded = mode === "worktrees" ? wtLoaded : brLoaded;
+    if (loaded) {
+      requestRender();
+      return;
+    }
+    scanAbort?.abort();
+    scanAbort = new AbortController();
+    const signal = scanAbort.signal;
+    try {
+      if (mode === "worktrees") {
+        await loadWorktrees(signal);
+      } else {
+        await loadBranches(signal);
+      }
+    } catch (err) {
+      if (!signal.aborted) {
+        screen = "list";
+        activeState().statusLine = `Scan error: ${err instanceof Error ? err.message : String(err)}`;
+        requestRender();
+      }
+    }
+  };
 
-  const startClean = async (targets: WorktreeRecord[], forceDanger: boolean) => {
+  const getSelectedWorktrees = (): WorktreeRecord[] =>
+    wtState.allRecords.filter((r) => wtState.selectedIds.has(r.id));
+
+  const getSelectedBranches = (): BranchRecord[] =>
+    brState.allRecords.filter((r) => brState.selectedIds.has(r.id));
+
+  const startWorktreeClean = async (targets: WorktreeRecord[], forceDanger: boolean) => {
     sizeAbort?.abort();
     cleanAbort = new AbortController();
+    cleanMode = "worktrees";
     screen = "cleaning";
     cleanResults = [];
     cleanSummary = null;
@@ -394,6 +615,41 @@ export async function runTui(options: TuiOptions): Promise<void> {
           cleanProgress = { index: ev.index, total: ev.total, currentPath: ev.record.path };
         } else {
           cleanResults.push(ev.result);
+        }
+        requestRender();
+      },
+    });
+
+    if (cleanSummary.removedCount > 0) {
+      brLoaded = false;
+    }
+    screen = "summary";
+    requestRender();
+  };
+
+  const startBranchClean = async (targets: BranchRecord[], forceDanger: boolean) => {
+    cleanAbort = new AbortController();
+    cleanMode = "branches";
+    screen = "cleaning";
+    branchCleanResults = [];
+    branchCleanSummary = null;
+    branchCleanProgress = { index: 0, total: targets.length, currentBranch: "" };
+    requestRender();
+
+    branchCleanSummary = await cleanBranches(targets, {
+      force: forceDanger,
+      dryRun: false,
+      pauseBetweenMs: 40,
+      signal: cleanAbort.signal,
+      onProgress: (ev) => {
+        if (ev.type === "start") {
+          branchCleanProgress = {
+            index: ev.index,
+            total: ev.total,
+            currentBranch: `${ev.record.repoName}: ${ev.record.name}`,
+          };
+        } else {
+          branchCleanResults.push(ev.result);
         }
         requestRender();
       },
@@ -425,53 +681,85 @@ export async function runTui(options: TuiOptions): Promise<void> {
     const cols = Math.max(64, process.stdout.columns || 100);
     const rows = Math.max(18, process.stdout.rows || 30);
     const frameLines: string[] = [];
-
-    const selected = getSelectedRecords();
-    const selectedBytes = selected.reduce((sum, r) => sum + (r.sizeBytes ?? 0), 0);
-    const totalBytes = state.allRecords.reduce((sum, r) => sum + (r.sizeBytes ?? 0), 0);
-    const safeCount = state.allRecords.filter((r) => r.safety === "safe").length;
-    const warnCount = state.allRecords.filter((r) => r.safety === "caution").length;
-    const riskCount = state.allRecords.filter((r) => r.safety === "danger").length;
+    const currentState = activeState();
 
     const pushLine = (line: string, bgSeq?: string) => {
       frameLines.push(fitAnsiLine(line, cols, bgSeq));
     };
 
-    // Row 1: Brand + active toggles + selection tally
-    const brand = `${UI.bold}${UI.fgAccent}wtsweep${UI.reset} ${UI.fgMuted}git worktree cleaner${UI.reset}`;
-    const modePills = [
-      `Selected ${UI.bold}${UI.fgAccent}${selected.length}${UI.reset} ${UI.fgMuted}(${formatBytes(selectedBytes)})${UI.reset}`,
-      `Trash ${trashMode ? `${UI.fgSafe}ON${UI.reset}` : `${UI.fgMuted}OFF${UI.reset}`}`,
-      `DelBranch ${deleteBranches ? `${UI.fgSafe}ON${UI.reset}` : `${UI.fgMuted}OFF${UI.reset}`}`,
-      `Filter ${UI.fgWarn}${state.filterMode}${UI.reset}`,
-      `Sort ${UI.fgWarn}${state.sortField}${UI.reset}`,
-      `Theme ${UI.fgMuted}${activeTheme}${UI.reset}`,
-    ].join(` ${UI.fgRule}│${UI.reset} `);
-    pushLine(`${brand}   ${modePills}`);
+    // Row 1: Brand + mode tabs + active toggles + selection tally
+    const wtTab =
+      mode === "worktrees"
+        ? `${UI.bold}${UI.fgAccent}[Worktrees]${UI.reset}`
+        : `${UI.fgMuted}Worktrees${UI.reset}`;
+    const brTab =
+      mode === "branches"
+        ? `${UI.bold}${UI.fgAccent}[Branches]${UI.reset}`
+        : `${UI.fgMuted}Branches${UI.reset}`;
+    const brand = `${UI.bold}${UI.fgAccent}wtsweep${UI.reset} ${wtTab} ${UI.fgRule}/${UI.reset} ${brTab}`;
+
+    if (mode === "worktrees") {
+      const selected = getSelectedWorktrees();
+      const selectedBytes = selected.reduce((sum, r) => sum + (r.sizeBytes ?? 0), 0);
+      const modePills = [
+        `Selected ${UI.bold}${UI.fgAccent}${selected.length}${UI.reset} ${UI.fgMuted}(${formatBytes(selectedBytes)})${UI.reset}`,
+        `Trash ${trashMode ? `${UI.fgSafe}ON${UI.reset}` : `${UI.fgMuted}OFF${UI.reset}`}`,
+        `DelBranch ${deleteBranches ? `${UI.fgSafe}ON${UI.reset}` : `${UI.fgMuted}OFF${UI.reset}`}`,
+        `Filter ${UI.fgWarn}${wtState.filterMode}${UI.reset}`,
+        `Sort ${UI.fgWarn}${wtState.sortField}${UI.reset}`,
+        `Theme ${UI.fgMuted}${activeTheme}${UI.reset}`,
+      ].join(` ${UI.fgRule}│${UI.reset} `);
+      pushLine(`${brand}   ${modePills}`);
+    } else {
+      const selected = getSelectedBranches();
+      const modePills = [
+        `Selected ${UI.bold}${UI.fgAccent}${selected.length}${UI.reset}`,
+        `Filter ${UI.fgWarn}${brState.filterMode}${UI.reset}`,
+        `Sort ${UI.fgWarn}${brState.sortField}${UI.reset}`,
+        `Theme ${UI.fgMuted}${activeTheme}${UI.reset}`,
+      ].join(` ${UI.fgRule}│${UI.reset} `);
+      pushLine(`${brand}   ${modePills}`);
+    }
 
     // Row 2: Live summary / search / sizing progress
     if (screen === "loading") {
-      pushLine(`${UI.fgAccent}${SPINNER_FRAMES[spinnerTick]}${UI.reset} ${state.statusLine}`);
+      pushLine(`${UI.fgAccent}${SPINNER_FRAMES[spinnerTick]}${UI.reset} ${currentState.statusLine}`);
     } else if (screen === "search") {
       pushLine(
-        `${UI.fgSearch}Search (live):${UI.reset} "${searchDraft}" ${UI.fgMuted}(${state.visibleRecords.length}/${state.allRecords.length} match · Enter apply · Esc cancel)${UI.reset}`,
+        `${UI.fgSearch}Search (live):${UI.reset} "${searchDraft}" ${UI.fgMuted}(${currentState.visibleRecords.length}/${currentState.allRecords.length} match · Enter apply · Esc cancel)${UI.reset}`,
       );
-    } else if (state.searchQuery) {
+    } else if (currentState.searchQuery) {
       pushLine(
-        `${UI.fgSearch}Search:${UI.reset} "${state.searchQuery}" ${UI.fgMuted}(${state.visibleRecords.length}/${state.allRecords.length} shown · / edit · Esc clear)${UI.reset}`,
+        `${UI.fgSearch}Search:${UI.reset} "${currentState.searchQuery}" ${UI.fgMuted}(${currentState.visibleRecords.length}/${currentState.allRecords.length} shown · / edit · Esc clear)${UI.reset}`,
       );
-    } else {
-      const counts = `${state.allRecords.length} worktrees (${UI.fgSafe}${safeCount} safe${UI.reset} ${UI.fgMuted}·${UI.reset} ${UI.fgWarn}${warnCount} warn${UI.reset} ${UI.fgMuted}·${UI.reset} ${UI.fgRisk}${riskCount} risk${UI.reset})`;
+    } else if (mode === "worktrees") {
+      const totalBytes = wtState.allRecords.reduce((sum, r) => sum + (r.sizeBytes ?? 0), 0);
+      const safeCount = wtState.allRecords.filter((r) => r.safety === "safe").length;
+      const warnCount = wtState.allRecords.filter((r) => r.safety === "caution").length;
+      const riskCount = wtState.allRecords.filter((r) => r.safety === "danger").length;
+      const counts = `${wtState.allRecords.length} worktrees (${UI.fgSafe}${safeCount} safe${UI.reset} ${UI.fgMuted}·${UI.reset} ${UI.fgWarn}${warnCount} warn${UI.reset} ${UI.fgMuted}·${UI.reset} ${UI.fgRisk}${riskCount} risk${UI.reset})`;
       const sizePart = !options.computeSize
         ? `${UI.fgMuted}sizing skipped (--no-size)${UI.reset}`
         : sizingProgress.active
           ? `${UI.fgAccent}${SPINNER_FRAMES[spinnerTick]}${UI.reset} ${UI.fgMuted}sizing ${sizingProgress.completed}/${sizingProgress.total}${UI.reset}`
           : `${UI.fgMuted}disk ${formatBytes(totalBytes)}${UI.reset}`;
       const msgPart =
-        state.statusLine && state.statusLine !== "Scan complete"
-          ? ` ${UI.fgRule}│${UI.reset} ${UI.fgAccent}${state.statusLine}${UI.reset}`
+        wtState.statusLine && wtState.statusLine !== "Scan complete"
+          ? ` ${UI.fgRule}│${UI.reset} ${UI.fgAccent}${wtState.statusLine}${UI.reset}`
           : "";
       pushLine(`${counts} ${UI.fgRule}│${UI.reset} ${sizePart}${msgPart}`);
+    } else {
+      const safeCount = brState.allRecords.filter((r) => r.safety === "safe").length;
+      const warnCount = brState.allRecords.filter((r) => r.safety === "caution").length;
+      const riskCount = brState.allRecords.filter((r) => r.safety === "danger").length;
+      const repoCount = new Set(brState.allRecords.map((r) => r.repoPath)).size;
+      const counts = `${brState.allRecords.length} branches (${UI.fgSafe}${safeCount} safe${UI.reset} ${UI.fgMuted}·${UI.reset} ${UI.fgWarn}${warnCount} warn${UI.reset} ${UI.fgMuted}·${UI.reset} ${UI.fgRisk}${riskCount} risk${UI.reset})`;
+      const repoPart = `${UI.fgMuted}${repoCount} repo(s)${UI.reset}`;
+      const msgPart =
+        brState.statusLine && brState.statusLine !== "Scan complete"
+          ? ` ${UI.fgRule}│${UI.reset} ${UI.fgAccent}${brState.statusLine}${UI.reset}`
+          : "";
+      pushLine(`${counts} ${UI.fgRule}│${UI.reset} ${repoPart}${msgPart}`);
     }
 
     // Row 3: Hairline rule
@@ -479,7 +767,9 @@ export async function runTui(options: TuiOptions): Promise<void> {
 
     if (screen === "loading") {
       pushLine("");
-      pushLine(`  ${UI.fgAccent}${SPINNER_FRAMES[spinnerTick]} Discovering worktrees gently (nice -n 15)...${UI.reset}`);
+      pushLine(
+        `  ${UI.fgAccent}${SPINNER_FRAMES[spinnerTick]} ${mode === "branches" ? "Discovering repositories & branches" : "Discovering worktrees"} gently (nice -n 15)...${UI.reset}`,
+      );
       pushLine(`  ${UI.fgMuted}Roots: ${options.roots.map(shortenHome).join(", ")}${UI.reset}`);
       pushLine("");
       pushLine(`  ${UI.fgMuted}Press q or Ctrl+C to cancel${UI.reset}`);
@@ -507,9 +797,10 @@ export async function runTui(options: TuiOptions): Promise<void> {
       pushLine(`    ${UI.bold}A${UI.reset}                   Clear all selections`);
       pushLine("");
       pushLine(`  ${UI.bold}${UI.fgAccent}Cleanup & View${UI.reset}`);
+      pushLine(`    ${UI.bold}Tab / 1 / 2${UI.reset}         Switch between Worktrees and Branches`);
       pushLine(`    ${UI.bold}d / ↵ / Del${UI.reset}         Clean selected items, visual range, or current row`);
       pushLine(`    ${UI.bold}/  f  s${UI.reset}             Live search · Cycle filter · Cycle sort`);
-      pushLine(`    ${UI.bold}t  b  c  r${UI.reset}          Toggle Trash · DelBranch · Theme · Rescan`);
+      pushLine(`    ${UI.bold}t  b  c  r${UI.reset}          Toggle Trash · DelBranch (worktrees) · Theme · Rescan`);
       while (frameLines.length < rows - 2) pushLine("");
       pushLine(`${UI.fgRule}${"─".repeat(cols)}${UI.reset}`);
       pushLine(`  ${UI.fgMuted}Press Esc, ?, Space, or Enter to return to list${UI.reset}`);
@@ -519,34 +810,65 @@ export async function runTui(options: TuiOptions): Promise<void> {
 
     if (screen === "cleaning" || screen === "summary") {
       pushLine("");
-      if (screen === "cleaning") {
-        pushLine(
-          `  ${UI.fgAccent}${SPINNER_FRAMES[spinnerTick]} Cleaning sequentially (${cleanProgress.index}/${cleanProgress.total})${UI.reset}`,
-        );
-        pushLine(`  ${UI.fgMuted}${truncateMiddle(shortenHome(cleanProgress.currentPath), cols - 4)}${UI.reset}`);
-      } else if (cleanSummary) {
-        pushLine(
-          `  ${UI.fgSafe}✓ Done${UI.reset}  Removed/Pruned: ${UI.bold}${cleanSummary.removedCount}${UI.reset}  │  Skipped: ${cleanSummary.skippedCount}  │  Failed: ${cleanSummary.failedCount}  │  Freed: ${UI.bold}${formatBytes(cleanSummary.freedBytes)}${UI.reset}`,
-        );
-        if (cleanSummary.branchesDeleted.length > 0) {
-          pushLine(`  ${UI.fgMuted}Deleted merged branches: ${cleanSummary.branchesDeleted.join(", ")}${UI.reset}`);
+      if (cleanMode === "worktrees") {
+        if (screen === "cleaning") {
+          pushLine(
+            `  ${UI.fgAccent}${SPINNER_FRAMES[spinnerTick]} Cleaning sequentially (${cleanProgress.index}/${cleanProgress.total})${UI.reset}`,
+          );
+          pushLine(`  ${UI.fgMuted}${truncateMiddle(shortenHome(cleanProgress.currentPath), cols - 4)}${UI.reset}`);
+        } else if (cleanSummary) {
+          pushLine(
+            `  ${UI.fgSafe}✓ Done${UI.reset}  Removed/Pruned: ${UI.bold}${cleanSummary.removedCount}${UI.reset}  │  Skipped: ${cleanSummary.skippedCount}  │  Failed: ${cleanSummary.failedCount}  │  Freed: ${UI.bold}${formatBytes(cleanSummary.freedBytes)}${UI.reset}`,
+          );
+          if (cleanSummary.branchesDeleted.length > 0) {
+            pushLine(`  ${UI.fgMuted}Deleted merged branches: ${cleanSummary.branchesDeleted.join(", ")}${UI.reset}`);
+          }
+        }
+        pushLine("");
+        const maxLogRows = Math.max(4, rows - frameLines.length - 3);
+        const recent = cleanResults.slice(-maxLogRows);
+        for (const item of recent) {
+          const icon =
+            item.status === "failed"
+              ? `${UI.fgRisk}✕${UI.reset}`
+              : item.status === "skipped"
+                ? `${UI.fgWarn}↷${UI.reset}`
+                : `${UI.fgSafe}✓${UI.reset}`;
+          const detail = item.message ? ` ${UI.fgMuted}(${truncate(item.message, 32)})${UI.reset}` : "";
+          pushLine(
+            `  ${icon} ${padRight(item.status, 8)} ${truncateMiddle(shortenHome(item.record.path), Math.max(20, cols - 48))}${detail}`,
+          );
+        }
+      } else {
+        if (screen === "cleaning") {
+          pushLine(
+            `  ${UI.fgAccent}${SPINNER_FRAMES[spinnerTick]} Deleting branches sequentially (${branchCleanProgress.index}/${branchCleanProgress.total})${UI.reset}`,
+          );
+          pushLine(`  ${UI.fgMuted}${truncate(branchCleanProgress.currentBranch, cols - 4)}${UI.reset}`);
+        } else if (branchCleanSummary) {
+          pushLine(
+            `  ${UI.fgSafe}✓ Done${UI.reset}  Deleted: ${UI.bold}${branchCleanSummary.deletedCount}${UI.reset}  │  Skipped: ${branchCleanSummary.skippedCount}  │  Failed: ${branchCleanSummary.failedCount}`,
+          );
+        }
+        pushLine("");
+        const maxLogRows = Math.max(4, rows - frameLines.length - 3);
+        const recent = branchCleanResults.slice(-maxLogRows);
+        for (const item of recent) {
+          const icon =
+            item.status === "failed"
+              ? `${UI.fgRisk}✕${UI.reset}`
+              : item.status === "skipped"
+                ? `${UI.fgWarn}↷${UI.reset}`
+                : `${UI.fgSafe}✓${UI.reset}`;
+          const detail = item.message
+            ? ` ${UI.fgMuted}(${truncate(item.message, 36)})${UI.reset}`
+            : ` ${UI.fgMuted}(${item.method})${UI.reset}`;
+          pushLine(
+            `  ${icon} ${padRight(item.status, 8)} ${truncate(`${item.record.repoName}: ${item.record.name}`, Math.max(20, cols - 52))}${detail}`,
+          );
         }
       }
-      pushLine("");
-      const maxLogRows = Math.max(4, rows - frameLines.length - 3);
-      const recent = cleanResults.slice(-maxLogRows);
-      for (const item of recent) {
-        const icon =
-          item.status === "failed"
-            ? `${UI.fgRisk}✕${UI.reset}`
-            : item.status === "skipped"
-              ? `${UI.fgWarn}↷${UI.reset}`
-              : `${UI.fgSafe}✓${UI.reset}`;
-        const detail = item.message ? ` ${UI.fgMuted}(${truncate(item.message, 32)})${UI.reset}` : "";
-        pushLine(
-          `  ${icon} ${padRight(item.status, 8)} ${truncateMiddle(shortenHome(item.record.path), Math.max(20, cols - 48))}${detail}`,
-        );
-      }
+
       if (screen === "summary") {
         while (frameLines.length < rows - 2) pushLine("");
         pushLine(`${UI.fgRule}${"─".repeat(cols)}${UI.reset}`);
@@ -559,43 +881,85 @@ export async function runTui(options: TuiOptions): Promise<void> {
     }
 
     if (screen === "confirm") {
-      const targetBytes = confirmTargets.reduce((sum, r) => sum + (r.sizeBytes ?? 0), 0);
-      const dangerItems = confirmTargets.filter((r) => r.dirty || r.locked);
       const sourceNote = confirmFromCursor ? ` ${UI.fgMuted}(current row)${UI.reset}` : "";
-      pushLine("");
-      pushLine(`  ${UI.bold}${UI.fgStrong}Confirm Cleanup${UI.reset}`);
-      pushLine(
-        `  Targets: ${UI.bold}${confirmTargets.length}${UI.reset} worktree(s)${sourceNote}  │  Estimated space: ${UI.bold}${formatBytes(targetBytes)}${UI.reset}`,
-      );
-      pushLine(
-        `  Action:  ${trashMode ? `${UI.fgSafe}Move to OS Trash + prune${UI.reset}` : `${UI.fgRisk}Permanent Delete${UI.reset}`}${deleteBranches ? ` ${UI.fgMuted}+ delete merged branches${UI.reset}` : ""}`,
-      );
-      pushLine("");
-      const maxPreviewItems = Math.max(3, rows - 13);
-      for (const item of confirmTargets.slice(0, maxPreviewItems)) {
-        const tag =
-          item.safety === "danger"
-            ? `${UI.fgRisk}▲ risk${UI.reset}`
-            : item.safety === "caution"
-              ? `${UI.fgWarn}◐ warn${UI.reset}`
-              : `${UI.fgSafe}● safe${UI.reset}`;
-        pushLine(
-          `    ${tag}  ${truncateMiddle(shortenHome(item.path), Math.max(20, cols - 42))} ${UI.fgMuted}(${item.safetyReasons.join(", ")})${UI.reset}`,
-        );
-      }
-      if (confirmTargets.length > maxPreviewItems) {
-        pushLine(`    ${UI.fgMuted}… and ${confirmTargets.length - maxPreviewItems} more${UI.reset}`);
-      }
-      while (frameLines.length < rows - 4) pushLine("");
-      pushLine(`${UI.fgRule}${"─".repeat(cols)}${UI.reset}`);
-      if (dangerItems.length > 0) {
-        pushLine(
-          `  ${UI.fgRisk}${UI.bold}WARNING:${UI.reset} ${dangerItems.length} item(s) have uncommitted changes or are locked.`,
-        );
-        pushLine(`  Type ${UI.bold}FORCE${UI.reset} + Enter to proceed, or Esc to cancel: ${confirmInput}_`);
-      } else {
-        pushLine(`  Press ${UI.bold}[y / Enter]${UI.reset} to confirm, or ${UI.bold}[n / Esc]${UI.reset} to cancel.`);
+      if (confirmMode === "worktrees") {
+        const targetBytes = confirmWorktreeTargets.reduce((sum, r) => sum + (r.sizeBytes ?? 0), 0);
+        const dangerItems = confirmWorktreeTargets.filter((r) => r.dirty || r.locked);
         pushLine("");
+        pushLine(`  ${UI.bold}${UI.fgStrong}Confirm Cleanup${UI.reset}`);
+        pushLine(
+          `  Targets: ${UI.bold}${confirmWorktreeTargets.length}${UI.reset} worktree(s)${sourceNote}  │  Estimated space: ${UI.bold}${formatBytes(targetBytes)}${UI.reset}`,
+        );
+        pushLine(
+          `  Action:  ${trashMode ? `${UI.fgSafe}Move to OS Trash + prune${UI.reset}` : `${UI.fgRisk}Permanent Delete${UI.reset}`}${deleteBranches ? ` ${UI.fgMuted}+ delete merged branches${UI.reset}` : ""}`,
+        );
+        pushLine("");
+        const maxPreviewItems = Math.max(3, rows - 13);
+        for (const item of confirmWorktreeTargets.slice(0, maxPreviewItems)) {
+          const tag =
+            item.safety === "danger"
+              ? `${UI.fgRisk}▲ risk${UI.reset}`
+              : item.safety === "caution"
+                ? `${UI.fgWarn}◐ warn${UI.reset}`
+                : `${UI.fgSafe}● safe${UI.reset}`;
+          pushLine(
+            `    ${tag}  ${truncateMiddle(shortenHome(item.path), Math.max(20, cols - 42))} ${UI.fgMuted}(${item.safetyReasons.join(", ")})${UI.reset}`,
+          );
+        }
+        if (confirmWorktreeTargets.length > maxPreviewItems) {
+          pushLine(`    ${UI.fgMuted}… and ${confirmWorktreeTargets.length - maxPreviewItems} more${UI.reset}`);
+        }
+        while (frameLines.length < rows - 4) pushLine("");
+        pushLine(`${UI.fgRule}${"─".repeat(cols)}${UI.reset}`);
+        if (dangerItems.length > 0) {
+          pushLine(
+            `  ${UI.fgRisk}${UI.bold}WARNING:${UI.reset} ${dangerItems.length} item(s) have uncommitted changes or are locked.`,
+          );
+          pushLine(`  Type ${UI.bold}FORCE${UI.reset} + Enter to proceed, or Esc to cancel: ${confirmInput}_`);
+        } else {
+          pushLine(`  Press ${UI.bold}[y / Enter]${UI.reset} to confirm, or ${UI.bold}[n / Esc]${UI.reset} to cancel.`);
+          pushLine("");
+        }
+      } else {
+        const dangerItems = confirmBranchTargets.filter((r) => r.safety === "danger");
+        const checkedOutCount = confirmBranchTargets.filter((r) => r.checkedOutPath !== null).length;
+        pushLine("");
+        pushLine(`  ${UI.bold}${UI.fgStrong}Confirm Branch Cleanup${UI.reset}`);
+        pushLine(
+          `  Targets: ${UI.bold}${confirmBranchTargets.length}${UI.reset} branch(es)${sourceNote}`,
+        );
+        pushLine(
+          `  Action:  ${UI.fgWarn}Delete local branch refs (git branch -d / -D)${UI.reset}`,
+        );
+        pushLine("");
+        const maxPreviewItems = Math.max(3, rows - 13);
+        for (const item of confirmBranchTargets.slice(0, maxPreviewItems)) {
+          const tag =
+            item.safety === "danger"
+              ? `${UI.fgRisk}▲ risk${UI.reset}`
+              : item.safety === "caution"
+                ? `${UI.fgWarn}◐ warn${UI.reset}`
+                : `${UI.fgSafe}● safe${UI.reset}`;
+          pushLine(
+            `    ${tag}  ${truncate(`${item.repoName}: ${item.name}`, Math.max(20, cols - 44))} ${UI.fgMuted}(${item.safetyReasons.join(", ")})${UI.reset}`,
+          );
+        }
+        if (confirmBranchTargets.length > maxPreviewItems) {
+          pushLine(`    ${UI.fgMuted}… and ${confirmBranchTargets.length - maxPreviewItems} more${UI.reset}`);
+        }
+        while (frameLines.length < rows - 4) pushLine("");
+        pushLine(`${UI.fgRule}${"─".repeat(cols)}${UI.reset}`);
+        if (dangerItems.length > 0) {
+          const checkedNote =
+            checkedOutCount > 0 ? ` (${checkedOutCount} checked out will still be skipped)` : "";
+          pushLine(
+            `  ${UI.fgRisk}${UI.bold}WARNING:${UI.reset} ${dangerItems.length} branch(es) are unmerged, protected, or checked out${checkedNote}.`,
+          );
+          pushLine(`  Type ${UI.bold}FORCE${UI.reset} + Enter to proceed, or Esc to cancel: ${confirmInput}_`);
+        } else {
+          pushLine(`  Press ${UI.bold}[y / Enter]${UI.reset} to confirm, or ${UI.bold}[n / Esc]${UI.reset} to cancel.`);
+          pushLine("");
+        }
       }
       flushFrame(frameLines, rows, cols);
       return;
@@ -608,120 +972,243 @@ export async function runTui(options: TuiOptions): Promise<void> {
     const bottomChromeLines = 7;
     const listHeight = Math.max(4, rows - topChromeLines - bottomChromeLines);
 
-    // Column widths
-    const repoW = cols >= 110 ? 18 : 15;
-    const branchW = cols >= 120 ? 22 : 16;
-    const stateW = 19;
-    const ageW = 7;
-    const sizeW = 8;
-    // Prefix: "┃ [●] ● safe " -> 2 + 3 + 1 + 6 + 1 = 13 chars
-    const prefixW = 13;
-    const gapsW = 5; // single space between repo, branch, state, age, size, path
-    const pathW = Math.max(14, cols - prefixW - repoW - branchW - stateW - ageW - sizeW - gapsW);
-
-    // Row 4: Column Header
-    pushLine(
-      `  ${UI.fgMuted}SEL RISK   ${padRight("REPO", repoW)} ${padRight("BRANCH", branchW)} ${padRight("STATE", stateW)} ${padRight("AGE", ageW)} ${padLeft("SIZE", sizeW)} PATH${UI.reset}`,
-    );
-
-    if (state.cursor < state.scrollOffset) state.scrollOffset = state.cursor;
-    if (state.cursor >= state.scrollOffset + listHeight) {
-      state.scrollOffset = state.cursor - listHeight + 1;
+    if (currentState.cursor < currentState.scrollOffset) {
+      currentState.scrollOffset = currentState.cursor;
+    }
+    if (currentState.cursor >= currentState.scrollOffset + listHeight) {
+      currentState.scrollOffset = currentState.cursor - listHeight + 1;
     }
 
     const rangeBounds = getVisualRangeBounds(
-      state.visualAnchor,
-      state.cursor,
-      state.visibleRecords.length,
+      currentState.visualAnchor,
+      currentState.cursor,
+      currentState.visibleRecords.length,
     );
 
-    if (state.visibleRecords.length === 0) {
-      pushLine("");
-      pushLine(`  ${UI.fgMuted}No worktrees match the current filter.${UI.reset}`);
-      for (let i = 2; i < listHeight; i++) pushLine("");
-    } else {
-      for (let rowIdx = 0; rowIdx < listHeight; rowIdx++) {
-        const idx = state.scrollOffset + rowIdx;
-        if (idx >= state.visibleRecords.length) {
-          pushLine("");
-          continue;
+    if (mode === "worktrees") {
+      const repoW = cols >= 110 ? 18 : 15;
+      const branchW = cols >= 120 ? 22 : 16;
+      const stateW = 19;
+      const ageW = 7;
+      const sizeW = 8;
+      const prefixW = 13;
+      const gapsW = 5;
+      const pathW = Math.max(14, cols - prefixW - repoW - branchW - stateW - ageW - sizeW - gapsW);
+
+      pushLine(
+        `  ${UI.fgMuted}SEL RISK   ${padRight("REPO", repoW)} ${padRight("BRANCH", branchW)} ${padRight("STATE", stateW)} ${padRight("AGE", ageW)} ${padLeft("SIZE", sizeW)} PATH${UI.reset}`,
+      );
+
+      if (wtState.visibleRecords.length === 0) {
+        pushLine("");
+        pushLine(`  ${UI.fgMuted}No worktrees match the current filter.${UI.reset}`);
+        for (let i = 2; i < listHeight; i++) pushLine("");
+      } else {
+        for (let rowIdx = 0; rowIdx < listHeight; rowIdx++) {
+          const idx = wtState.scrollOffset + rowIdx;
+          if (idx >= wtState.visibleRecords.length) {
+            pushLine("");
+            continue;
+          }
+          const rec = wtState.visibleRecords[idx];
+          const isCursor = idx === wtState.cursor;
+          const isSelected = wtState.selectedIds.has(rec.id);
+          const inRange = rangeBounds !== null && idx >= rangeBounds.start && idx <= rangeBounds.end;
+
+          const cursorBar = isCursor
+            ? `${UI.fgAccent}┃${UI.reset}`
+            : inRange
+              ? `${UI.fgAccent}▌${UI.reset}`
+              : " ";
+          const checkbox = isSelected
+            ? `${UI.fgAccent}[●]${UI.reset}`
+            : inRange
+              ? `${UI.fgAccent}[◆]${UI.reset}`
+              : `${UI.fgMuted}[ ]${UI.reset}`;
+
+          const riskBadge =
+            rec.safety === "safe"
+              ? `${UI.fgSafe}● safe${UI.reset}`
+              : rec.safety === "caution"
+                ? `${UI.fgWarn}◐ warn${UI.reset}`
+                : `${UI.fgRisk}▲ risk${UI.reset}`;
+
+          const repoCol = padRight(truncate(rec.mainRepoName, repoW), repoW);
+          const branchRaw = rec.branch ?? (rec.headSha ? `@${rec.headSha}` : "-");
+          const branchCol = padRight(truncate(branchRaw, branchW), branchW);
+          const stateCol = padRight(truncate(statusSummary(rec), stateW), stateW);
+          const ageCol = padRight(formatRelativeTime(rec.lastActiveMs), ageW);
+          const sizeStr =
+            rec.kind === "prunable"
+              ? "0 B"
+              : !options.computeSize && rec.sizeBytes === null
+                ? "-"
+                : formatBytes(rec.sizeBytes);
+          const sizeCol = padLeft(sizeStr, sizeW);
+
+          const hintTag = rec.sourceHint ? ` [${rec.sourceHint}]` : "";
+          const shortPath = shortenHome(rec.path);
+          const pathBudget = Math.max(8, pathW - hintTag.length);
+          const pathDisplay = `${truncateMiddle(shortPath, pathBudget)}${hintTag ? `${UI.fgMuted}${hintTag}${UI.reset}` : ""}`;
+
+          const line = `${cursorBar} ${checkbox} ${riskBadge} ${isCursor ? UI.fgStrong : UI.fgText}${repoCol} ${branchCol} ${UI.fgMuted}${stateCol}${UI.reset} ${isCursor ? UI.fgStrong : UI.fgText}${ageCol} ${sizeCol} ${pathDisplay}`;
+          const rowBg = isCursor ? UI.bgCursor : inRange ? UI.bgRange : undefined;
+          pushLine(line, rowBg);
         }
-        const rec = state.visibleRecords[idx];
-        const isCursor = idx === state.cursor;
-        const isSelected = state.selectedIds.has(rec.id);
-        const inRange = rangeBounds !== null && idx >= rangeBounds.start && idx <= rangeBounds.end;
+      }
 
-        const cursorBar = isCursor
-          ? `${UI.fgAccent}┃${UI.reset}`
-          : inRange
-            ? `${UI.fgAccent}▌${UI.reset}`
-            : " ";
-        const checkbox = isSelected
-          ? `${UI.fgAccent}[●]${UI.reset}`
-          : inRange
-            ? `${UI.fgAccent}[◆]${UI.reset}`
-            : `${UI.fgMuted}[ ]${UI.reset}`;
-
-        const riskBadge =
-          rec.safety === "safe"
+      // Bottom Inspector panel (worktrees)
+      pushLine(`${UI.fgRule}${"─".repeat(cols)}${UI.reset}`);
+      const current = wtState.visibleRecords[wtState.cursor];
+      if (current) {
+        const pos = `${wtState.cursor + 1}/${wtState.visibleRecords.length}`;
+        const tierText =
+          current.safety === "safe"
             ? `${UI.fgSafe}● safe${UI.reset}`
-            : rec.safety === "caution"
+            : current.safety === "caution"
               ? `${UI.fgWarn}◐ warn${UI.reset}`
               : `${UI.fgRisk}▲ risk${UI.reset}`;
+        pushLine(
+          `  ${UI.bold}${UI.fgAccent}Inspector${UI.reset} ${UI.fgMuted}[${pos}]${UI.reset}  ${tierText} ${UI.fgMuted}· ${current.safetyReasons.join(", ")}${UI.reset}`,
+        );
+        pushLine(
+          `  ${UI.fgMuted}Path  ${UI.reset} ${truncateMiddle(current.path, cols - 10)}`,
+        );
+        pushLine(
+          `  ${UI.fgMuted}Repo  ${UI.reset} ${truncateMiddle(shortenHome(current.mainRepoPath ?? "<missing>"), Math.floor(cols * 0.42))}  ${UI.fgMuted}Branch${UI.reset} ${truncate(current.branch ?? "(detached)", 24)}${current.headSha ? ` (${current.headSha})` : ""}  ${UI.fgMuted}Kind${UI.reset} ${current.kind}`,
+        );
+        pushLine(
+          `  ${UI.fgMuted}Commit${UI.reset} ${truncate(current.lastCommitSubject ?? "-", Math.floor(cols * 0.42))}  ${UI.fgMuted}Gitdir${UI.reset} ${truncateMiddle(shortenHome(current.gitdir ?? "-"), Math.max(16, Math.floor(cols * 0.35)))}`,
+        );
+      } else {
+        pushLine(`  ${UI.fgMuted}No worktree selected.${UI.reset}`);
+        pushLine("");
+        pushLine("");
+        pushLine("");
+      }
+    } else {
+      const repoW = cols >= 110 ? 18 : 15;
+      const branchW = cols >= 120 ? 28 : 20;
+      const stateW = 19;
+      const ageW = 7;
+      const prefixW = 13;
+      const gapsW = 4;
+      const extraW = Math.max(16, cols - prefixW - repoW - branchW - stateW - ageW - gapsW);
 
-        const repoCol = padRight(truncate(rec.mainRepoName, repoW), repoW);
-        const branchRaw = rec.branch ?? (rec.headSha ? `@${rec.headSha}` : "-");
-        const branchCol = padRight(truncate(branchRaw, branchW), branchW);
-        const stateCol = padRight(truncate(statusSummary(rec), stateW), stateW);
-        const ageCol = padRight(formatRelativeTime(rec.lastActiveMs), ageW);
-        const sizeStr =
-          rec.kind === "prunable"
-            ? "0 B"
-            : !options.computeSize && rec.sizeBytes === null
-              ? "-"
-              : formatBytes(rec.sizeBytes);
-        const sizeCol = padLeft(sizeStr, sizeW);
+      pushLine(
+        `  ${UI.fgMuted}SEL RISK   ${padRight("REPO", repoW)} ${padRight("BRANCH", branchW)} ${padRight("STATE", stateW)} ${padRight("AGE", ageW)} UPSTREAM / COMMIT${UI.reset}`,
+      );
 
-        const hintTag = rec.sourceHint ? ` [${rec.sourceHint}]` : "";
-        const shortPath = shortenHome(rec.path);
-        const pathBudget = Math.max(8, pathW - hintTag.length);
-        const pathDisplay = `${truncateMiddle(shortPath, pathBudget)}${hintTag ? `${UI.fgMuted}${hintTag}${UI.reset}` : ""}`;
+      if (brState.visibleRecords.length === 0) {
+        pushLine("");
+        pushLine(`  ${UI.fgMuted}No local branches match the current filter.${UI.reset}`);
+        for (let i = 2; i < listHeight; i++) pushLine("");
+      } else {
+        for (let rowIdx = 0; rowIdx < listHeight; rowIdx++) {
+          const idx = brState.scrollOffset + rowIdx;
+          if (idx >= brState.visibleRecords.length) {
+            pushLine("");
+            continue;
+          }
+          const rec = brState.visibleRecords[idx];
+          const isCursor = idx === brState.cursor;
+          const isSelected = brState.selectedIds.has(rec.id);
+          const inRange = rangeBounds !== null && idx >= rangeBounds.start && idx <= rangeBounds.end;
 
-        const line = `${cursorBar} ${checkbox} ${riskBadge} ${isCursor ? UI.fgStrong : UI.fgText}${repoCol} ${branchCol} ${UI.fgMuted}${stateCol}${UI.reset} ${isCursor ? UI.fgStrong : UI.fgText}${ageCol} ${sizeCol} ${pathDisplay}`;
-        const rowBg = isCursor ? UI.bgCursor : inRange ? UI.bgRange : undefined;
-        pushLine(line, rowBg);
+          const cursorBar = isCursor
+            ? `${UI.fgAccent}┃${UI.reset}`
+            : inRange
+              ? `${UI.fgAccent}▌${UI.reset}`
+              : " ";
+          const checkbox = isSelected
+            ? `${UI.fgAccent}[●]${UI.reset}`
+            : inRange
+              ? `${UI.fgAccent}[◆]${UI.reset}`
+              : `${UI.fgMuted}[ ]${UI.reset}`;
+
+          const riskBadge =
+            rec.safety === "safe"
+              ? `${UI.fgSafe}● safe${UI.reset}`
+              : rec.safety === "caution"
+                ? `${UI.fgWarn}◐ warn${UI.reset}`
+                : `${UI.fgRisk}▲ risk${UI.reset}`;
+
+          const repoCol = padRight(truncate(rec.repoName, repoW), repoW);
+          const branchCol = padRight(truncate(rec.name, branchW), branchW);
+          const stateCol = padRight(truncate(branchStatusSummary(rec), stateW), stateW);
+          const ageCol = padRight(formatRelativeTime(rec.lastActiveMs), ageW);
+
+          const upstreamLabel = rec.upstream
+            ? `${rec.upstream}${rec.upstreamGone ? " [gone]" : ""}`
+            : "";
+          const subjectLabel = rec.lastCommitSubject ?? "";
+          let extraDisplay = "";
+          if (upstreamLabel && subjectLabel) {
+            const combined = `${upstreamLabel} · ${subjectLabel}`;
+            extraDisplay = truncate(combined, extraW);
+          } else {
+            extraDisplay = truncate(upstreamLabel || subjectLabel || "-", extraW);
+          }
+
+          const line = `${cursorBar} ${checkbox} ${riskBadge} ${isCursor ? UI.fgStrong : UI.fgText}${repoCol} ${branchCol} ${UI.fgMuted}${stateCol}${UI.reset} ${isCursor ? UI.fgStrong : UI.fgText}${ageCol} ${UI.fgMuted}${extraDisplay}`;
+          const rowBg = isCursor ? UI.bgCursor : inRange ? UI.bgRange : undefined;
+          pushLine(line, rowBg);
+        }
+      }
+
+      // Bottom Inspector panel (branches)
+      pushLine(`${UI.fgRule}${"─".repeat(cols)}${UI.reset}`);
+      const current = brState.visibleRecords[brState.cursor];
+      if (current) {
+        const pos = `${brState.cursor + 1}/${brState.visibleRecords.length}`;
+        const tierText =
+          current.safety === "safe"
+            ? `${UI.fgSafe}● safe${UI.reset}`
+            : current.safety === "caution"
+              ? `${UI.fgWarn}◐ warn${UI.reset}`
+              : `${UI.fgRisk}▲ risk${UI.reset}`;
+        const mergedText =
+          current.merged === true
+            ? current.mergedInto ?? "yes"
+            : current.merged === false
+              ? "no"
+              : "unknown";
+        const trackParts: string[] = [];
+        if (current.upstreamGone) trackParts.push("gone");
+        else {
+          if (current.upstreamAhead) trackParts.push(`ahead ${current.upstreamAhead}`);
+          if (current.upstreamBehind) trackParts.push(`behind ${current.upstreamBehind}`);
+        }
+        const upstreamDisplay = current.upstream
+          ? `${current.upstream}${trackParts.length > 0 ? ` (${trackParts.join(", ")})` : ""}`
+          : "none";
+
+        pushLine(
+          `  ${UI.bold}${UI.fgAccent}Inspector${UI.reset} ${UI.fgMuted}[${pos}]${UI.reset}  ${tierText} ${UI.fgMuted}· ${current.safetyReasons.join(", ")}${UI.reset}`,
+        );
+        pushLine(
+          `  ${UI.fgMuted}Branch${UI.reset} ${truncate(current.name, Math.floor(cols * 0.42))}${current.headSha ? ` (${current.headSha})` : ""}  ${UI.fgMuted}Kind${UI.reset} ${current.kind}  ${UI.fgMuted}Merged${UI.reset} ${mergedText}`,
+        );
+        pushLine(
+          `  ${UI.fgMuted}Repo  ${UI.reset} ${truncateMiddle(shortenHome(current.repoPath), Math.floor(cols * 0.42))}  ${UI.fgMuted}Upstream${UI.reset} ${truncate(upstreamDisplay, Math.max(16, Math.floor(cols * 0.35)))}`,
+        );
+        if (current.checkedOutPath) {
+          pushLine(
+            `  ${UI.fgMuted}WtPath${UI.reset} ${truncateMiddle(shortenHome(current.checkedOutPath), Math.floor(cols * 0.42))}  ${UI.fgMuted}Commit${UI.reset} ${truncate(current.lastCommitSubject ?? "-", Math.max(16, Math.floor(cols * 0.35)))}`,
+          );
+        } else {
+          pushLine(
+            `  ${UI.fgMuted}Commit${UI.reset} ${truncate(current.lastCommitSubject ?? "-", cols - 10)}`,
+          );
+        }
+      } else {
+        pushLine(`  ${UI.fgMuted}No branch selected.${UI.reset}`);
+        pushLine("");
+        pushLine("");
+        pushLine("");
       }
     }
 
-    // Bottom Inspector panel
-    pushLine(`${UI.fgRule}${"─".repeat(cols)}${UI.reset}`);
-    const current = state.visibleRecords[state.cursor];
-    if (current) {
-      const pos = `${state.cursor + 1}/${state.visibleRecords.length}`;
-      const tierText =
-        current.safety === "safe"
-          ? `${UI.fgSafe}● safe${UI.reset}`
-          : current.safety === "caution"
-            ? `${UI.fgWarn}◐ warn${UI.reset}`
-            : `${UI.fgRisk}▲ risk${UI.reset}`;
-      pushLine(
-        `  ${UI.bold}${UI.fgAccent}Inspector${UI.reset} ${UI.fgMuted}[${pos}]${UI.reset}  ${tierText} ${UI.fgMuted}· ${current.safetyReasons.join(", ")}${UI.reset}`,
-      );
-      pushLine(
-        `  ${UI.fgMuted}Path  ${UI.reset} ${truncateMiddle(current.path, cols - 10)}`,
-      );
-      pushLine(
-        `  ${UI.fgMuted}Repo  ${UI.reset} ${truncateMiddle(shortenHome(current.mainRepoPath ?? "<missing>"), Math.floor(cols * 0.42))}  ${UI.fgMuted}Branch${UI.reset} ${truncate(current.branch ?? "(detached)", 24)}${current.headSha ? ` (${current.headSha})` : ""}  ${UI.fgMuted}Kind${UI.reset} ${current.kind}`,
-      );
-      pushLine(
-        `  ${UI.fgMuted}Commit${UI.reset} ${truncate(current.lastCommitSubject ?? "-", Math.floor(cols * 0.42))}  ${UI.fgMuted}Gitdir${UI.reset} ${truncateMiddle(shortenHome(current.gitdir ?? "-"), Math.max(16, Math.floor(cols * 0.35)))}`,
-      );
-    } else {
-      pushLine(`  ${UI.fgMuted}No worktree selected.${UI.reset}`);
-      pushLine("");
-      pushLine("");
-      pushLine("");
-    }
     pushLine(`${UI.fgRule}${"─".repeat(cols)}${UI.reset}`);
 
     if (screen === "search") {
@@ -736,10 +1223,10 @@ export async function runTui(options: TuiOptions): Promise<void> {
     } else {
       const help =
         cols >= 120
-          ? "↑↓/jk Move · Space Sel · v Range · J/K Step · a Safe · V All · m Repo · i Inv · A Clr · / Find · d/↵ Del · ? Help · q"
+          ? "↑↓/jk Move · Space Sel · v Range · a Safe · V All · m Repo · Tab Mode · / Find · f Flt · s Sort · d/↵ Del · ? Help · q"
           : cols >= 96
-            ? "Space Sel · v Range · a Safe · V All · A Clr · / Find · f Flt · s Sort · d/↵ Del · ? Help · q Quit"
-            : "Space Sel · v Rng · a Safe · V All · A Clr · / Find · d/↵ Del · ? · q";
+            ? "Space Sel · v Range · a Safe · Tab Mode · / Find · f Flt · s Sort · d/↵ Del · ? Help · q Quit"
+            : "Space Sel · a Safe · Tab Mode · / Find · d/↵ Del · ? · q";
       pushLine(`  ${UI.fgMuted}${help}${UI.reset}`);
     }
 
@@ -755,15 +1242,31 @@ export async function runTui(options: TuiOptions): Promise<void> {
     };
 
     const enterConfirm = () => {
-      const resolved = resolveCleanTargets(state);
-      if (resolved.targets.length === 0) {
-        state.statusLine = "Nothing to clean";
-        return;
+      if (mode === "worktrees") {
+        const resolved = resolveCleanTargets(wtState);
+        if (resolved.targets.length === 0) {
+          wtState.statusLine = "Nothing to clean";
+          return;
+        }
+        confirmMode = "worktrees";
+        confirmWorktreeTargets = resolved.targets;
+        confirmBranchTargets = [];
+        confirmFromCursor = resolved.fromCursor;
+        confirmInput = "";
+        screen = "confirm";
+      } else {
+        const resolved = resolveCleanTargets(brState);
+        if (resolved.targets.length === 0) {
+          brState.statusLine = "Nothing to clean";
+          return;
+        }
+        confirmMode = "branches";
+        confirmBranchTargets = resolved.targets;
+        confirmWorktreeTargets = [];
+        confirmFromCursor = resolved.fromCursor;
+        confirmInput = "";
+        screen = "confirm";
       }
-      confirmTargets = resolved.targets;
-      confirmFromCursor = resolved.fromCursor;
-      confirmInput = "";
-      screen = "confirm";
     };
 
     const onKeypress = (str: string, key: readline.Key) => {
@@ -812,58 +1315,74 @@ export async function runTui(options: TuiOptions): Promise<void> {
           key.name === "escape" ||
           str === " "
         ) {
-          const removed = pruneCleanedRecords(state, cleanResults);
-          confirmTargets = [];
-          confirmFromCursor = false;
-          screen = "list";
-          state.statusLine = cleanSummary
-            ? `Cleaned ${removed} worktree(s) · Freed ${formatBytes(cleanSummary.freedBytes)}`
-            : "Returned to list";
+          if (cleanMode === "worktrees") {
+            const removed = pruneCleanedRecords(wtState, cleanResults);
+            confirmWorktreeTargets = [];
+            confirmFromCursor = false;
+            screen = "list";
+            wtState.statusLine = cleanSummary
+              ? `Cleaned ${removed} worktree(s) · Freed ${formatBytes(cleanSummary.freedBytes)}`
+              : "Returned to list";
+          } else {
+            const deleted = pruneCleanedBranches(brState, branchCleanResults);
+            confirmBranchTargets = [];
+            confirmFromCursor = false;
+            screen = "list";
+            brState.statusLine = branchCleanSummary
+              ? `Deleted ${deleted} branch(es)`
+              : "Returned to list";
+          }
           requestRender();
         }
         return;
       }
 
+      const currentState = activeState();
+
       if (screen === "search") {
         if (key.name === "escape") {
-          state.searchQuery = searchQueryBeforeEdit;
-          state.visualAnchor = null;
+          currentState.searchQuery = searchQueryBeforeEdit;
+          currentState.visualAnchor = null;
           screen = "list";
-          refreshVisible();
+          refreshActiveVisible();
           requestRender();
         } else if (key.name === "return" || key.name === "enter") {
-          state.searchQuery = searchDraft.trim();
-          state.visualAnchor = null;
+          currentState.searchQuery = searchDraft.trim();
+          currentState.visualAnchor = null;
           screen = "list";
-          refreshVisible();
+          refreshActiveVisible();
           requestRender();
         } else if (key.ctrl && key.name === "u") {
           searchDraft = "";
-          state.searchQuery = "";
-          state.visualAnchor = null;
-          refreshVisible();
+          currentState.searchQuery = "";
+          currentState.visualAnchor = null;
+          refreshActiveVisible();
           requestRender();
         } else if (key.name === "backspace") {
           searchDraft = searchDraft.slice(0, -1);
-          state.searchQuery = searchDraft.trim();
-          state.visualAnchor = null;
-          refreshVisible();
+          currentState.searchQuery = searchDraft.trim();
+          currentState.visualAnchor = null;
+          refreshActiveVisible();
           requestRender();
         } else if (str && !key.ctrl && !key.meta && str >= " ") {
           searchDraft += str;
-          state.searchQuery = searchDraft.trim();
-          state.visualAnchor = null;
-          refreshVisible();
+          currentState.searchQuery = searchDraft.trim();
+          currentState.visualAnchor = null;
+          refreshActiveVisible();
           requestRender();
         }
         return;
       }
 
       if (screen === "confirm") {
-        const hasDanger = confirmTargets.some((r) => r.dirty || r.locked);
+        const hasDanger =
+          confirmMode === "worktrees"
+            ? confirmWorktreeTargets.some((r) => r.dirty || r.locked)
+            : confirmBranchTargets.some((r) => r.safety === "danger");
         if (key.name === "escape") {
           confirmInput = "";
-          confirmTargets = [];
+          confirmWorktreeTargets = [];
+          confirmBranchTargets = [];
           confirmFromCursor = false;
           screen = "list";
           requestRender();
@@ -873,13 +1392,18 @@ export async function runTui(options: TuiOptions): Promise<void> {
           if (key.name === "return" || key.name === "enter") {
             if (confirmInput.trim() === "FORCE") {
               confirmInput = "";
-              void startClean(confirmTargets, true);
+              if (confirmMode === "worktrees") {
+                void startWorktreeClean(confirmWorktreeTargets, true);
+              } else {
+                void startBranchClean(confirmBranchTargets, true);
+              }
             } else {
               confirmInput = "";
-              confirmTargets = [];
+              confirmWorktreeTargets = [];
+              confirmBranchTargets = [];
               confirmFromCursor = false;
               screen = "list";
-              state.statusLine = "Cancelled: confirmation did not match FORCE.";
+              currentState.statusLine = "Cancelled: confirmation did not match FORCE.";
               requestRender();
             }
           } else if (key.name === "backspace") {
@@ -891,9 +1415,14 @@ export async function runTui(options: TuiOptions): Promise<void> {
           }
         } else {
           if (str === "y" || str === "Y" || key.name === "return" || key.name === "enter") {
-            void startClean(confirmTargets, false);
+            if (confirmMode === "worktrees") {
+              void startWorktreeClean(confirmWorktreeTargets, false);
+            } else {
+              void startBranchClean(confirmBranchTargets, false);
+            }
           } else if (str === "n" || str === "N") {
-            confirmTargets = [];
+            confirmWorktreeTargets = [];
+            confirmBranchTargets = [];
             confirmFromCursor = false;
             screen = "list";
             requestRender();
@@ -912,159 +1441,194 @@ export async function runTui(options: TuiOptions): Promise<void> {
         requestRender();
         return;
       }
+      if (key.name === "tab") {
+        void switchMode(mode === "worktrees" ? "branches" : "worktrees");
+        return;
+      }
+      if (str === "1") {
+        void switchMode("worktrees");
+        return;
+      }
+      if (str === "2") {
+        void switchMode("branches");
+        return;
+      }
       if (key.name === "escape") {
-        if (state.visualAnchor !== null) {
-          state.visualAnchor = null;
-          state.statusLine = "Cancelled range selection";
+        if (currentState.visualAnchor !== null) {
+          currentState.visualAnchor = null;
+          currentState.statusLine = "Cancelled range selection";
           requestRender();
-        } else if (state.searchQuery) {
-          state.searchQuery = "";
-          refreshVisible();
+        } else if (currentState.searchQuery) {
+          currentState.searchQuery = "";
+          refreshActiveVisible();
           requestRender();
         }
         return;
       }
       if ((key.shift && key.name === "up") || str === "K") {
-        stepSelect(state, -1);
+        stepSelect(currentState, -1);
         requestRender();
         return;
       }
       if ((key.shift && key.name === "down") || str === "J") {
-        stepSelect(state, 1);
+        stepSelect(currentState, 1);
         requestRender();
         return;
       }
       if (key.name === "up" || str === "k") {
-        if (state.visibleRecords.length > 0) {
-          state.cursor = Math.max(0, state.cursor - 1);
+        if (currentState.visibleRecords.length > 0) {
+          currentState.cursor = Math.max(0, currentState.cursor - 1);
           requestRender();
         }
         return;
       }
       if (key.name === "down" || str === "j") {
-        if (state.visibleRecords.length > 0) {
-          state.cursor = Math.min(state.visibleRecords.length - 1, state.cursor + 1);
+        if (currentState.visibleRecords.length > 0) {
+          currentState.cursor = Math.min(currentState.visibleRecords.length - 1, currentState.cursor + 1);
           requestRender();
         }
         return;
       }
       if (key.name === "pageup") {
-        state.cursor = Math.max(0, state.cursor - 10);
+        currentState.cursor = Math.max(0, currentState.cursor - 10);
         requestRender();
         return;
       }
       if (key.name === "pagedown") {
-        state.cursor = Math.min(Math.max(0, state.visibleRecords.length - 1), state.cursor + 10);
+        currentState.cursor = Math.min(
+          Math.max(0, currentState.visibleRecords.length - 1),
+          currentState.cursor + 10,
+        );
         requestRender();
         return;
       }
       if (key.name === "home" || str === "g") {
-        state.cursor = 0;
+        currentState.cursor = 0;
         requestRender();
         return;
       }
       if (key.name === "end" || str === "G") {
-        state.cursor = Math.max(0, state.visibleRecords.length - 1);
+        currentState.cursor = Math.max(0, currentState.visibleRecords.length - 1);
         requestRender();
         return;
       }
       if (str === "v") {
-        if (state.visibleRecords.length > 0) {
-          if (state.visualAnchor === null) {
-            state.visualAnchor = state.cursor;
-            state.statusLine = "Range select: move cursor, then Space/v to select or d/Enter to clean";
+        if (currentState.visibleRecords.length > 0) {
+          const itemNoun = mode === "worktrees" ? "worktree(s)" : "branch(es)";
+          if (currentState.visualAnchor === null) {
+            currentState.visualAnchor = currentState.cursor;
+            currentState.statusLine = "Range select: move cursor, then Space/v to select or d/Enter to clean";
           } else {
-            const res = commitVisualRange(state);
-            state.statusLine = `${res.selected ? "Selected" : "Deselected"} ${res.count} worktree(s) in range`;
+            const res = commitVisualRange(currentState);
+            currentState.statusLine = `${res.selected ? "Selected" : "Deselected"} ${res.count} ${itemNoun} in range`;
           }
           requestRender();
         }
         return;
       }
       if (str === " ") {
-        if (state.visualAnchor !== null) {
-          const res = commitVisualRange(state);
-          state.statusLine = `${res.selected ? "Selected" : "Deselected"} ${res.count} worktree(s) in range`;
+        if (currentState.visualAnchor !== null) {
+          const itemNoun = mode === "worktrees" ? "worktree(s)" : "branch(es)";
+          const res = commitVisualRange(currentState);
+          currentState.statusLine = `${res.selected ? "Selected" : "Deselected"} ${res.count} ${itemNoun} in range`;
           requestRender();
           return;
         }
-        const current = state.visibleRecords[state.cursor];
+        const current = currentState.visibleRecords[currentState.cursor];
         if (current) {
-          if (state.selectedIds.has(current.id)) state.selectedIds.delete(current.id);
-          else state.selectedIds.add(current.id);
-          if (state.cursor < state.visibleRecords.length - 1) state.cursor++;
+          if (currentState.selectedIds.has(current.id)) currentState.selectedIds.delete(current.id);
+          else currentState.selectedIds.add(current.id);
+          if (currentState.cursor < currentState.visibleRecords.length - 1) currentState.cursor++;
           requestRender();
         }
         return;
       }
       if ((key.ctrl && key.name === "a") || str === "V") {
-        const res = toggleAllVisible(state);
-        state.statusLine =
+        const res = toggleAllVisible(currentState);
+        const itemNoun = mode === "worktrees" ? "worktree" : "branch";
+        currentState.statusLine =
           res.count === 0
-            ? "No visible worktrees"
-            : `${res.selected ? "Selected" : "Deselected"} ${res.count} visible worktree(s)`;
+            ? `No visible ${mode}`
+            : `${res.selected ? "Selected" : "Deselected"} ${res.count} visible ${itemNoun}(s)`;
         requestRender();
         return;
       }
       if (str === "a") {
-        const added = selectSafeVisible(state);
-        state.statusLine =
+        const added = selectSafeVisible(currentState);
+        const itemNoun = mode === "worktrees" ? "worktree" : "branch";
+        currentState.statusLine =
           added > 0
-            ? `Selected ${added} safe worktree(s)`
-            : "No additional safe worktrees in current view";
+            ? `Selected ${added} safe ${itemNoun}(s)`
+            : `No additional safe ${mode} in current view`;
         requestRender();
         return;
       }
       if (str === "i") {
-        const count = invertVisibleSelection(state);
-        state.statusLine = `Inverted selection in view (${count} selected)`;
+        const count = invertVisibleSelection(currentState);
+        currentState.statusLine = `Inverted selection in view (${count} selected)`;
         requestRender();
         return;
       }
       if (str === "m") {
-        const res = toggleRepoVisible(state);
+        const res = toggleRepoVisible(currentState);
         if (res) {
-          state.statusLine = `${res.selected ? "Selected" : "Deselected"} ${res.count} item(s) in ${res.repoName}`;
+          currentState.statusLine = `${res.selected ? "Selected" : "Deselected"} ${res.count} item(s) in ${res.repoName}`;
           requestRender();
         }
         return;
       }
       if (str === "A") {
-        state.selectedIds.clear();
-        state.visualAnchor = null;
-        state.statusLine = "Cleared selection";
+        currentState.selectedIds.clear();
+        currentState.visualAnchor = null;
+        currentState.statusLine = "Cleared selection";
         requestRender();
         return;
       }
       if (str === "f") {
-        const nextIdx = (FILTER_ORDER.indexOf(state.filterMode) + 1) % FILTER_ORDER.length;
-        state.filterMode = FILTER_ORDER[nextIdx];
-        state.visualAnchor = null;
-        refreshVisible();
+        if (mode === "worktrees") {
+          const nextIdx = (FILTER_ORDER.indexOf(wtState.filterMode) + 1) % FILTER_ORDER.length;
+          wtState.filterMode = FILTER_ORDER[nextIdx];
+          wtState.visualAnchor = null;
+          refreshVisibleState(wtState);
+        } else {
+          const nextIdx =
+            (BRANCH_FILTER_ORDER.indexOf(brState.filterMode) + 1) % BRANCH_FILTER_ORDER.length;
+          brState.filterMode = BRANCH_FILTER_ORDER[nextIdx];
+          brState.visualAnchor = null;
+          refreshBranchVisibleState(brState);
+        }
         requestRender();
         return;
       }
       if (str === "s") {
-        const nextIdx = (SORT_ORDER.indexOf(state.sortField) + 1) % SORT_ORDER.length;
-        state.sortField = SORT_ORDER[nextIdx];
-        state.visualAnchor = null;
-        refreshVisible();
+        if (mode === "worktrees") {
+          const nextIdx = (SORT_ORDER.indexOf(wtState.sortField) + 1) % SORT_ORDER.length;
+          wtState.sortField = SORT_ORDER[nextIdx];
+          wtState.visualAnchor = null;
+          refreshVisibleState(wtState);
+        } else {
+          const nextIdx =
+            (BRANCH_SORT_ORDER.indexOf(brState.sortField) + 1) % BRANCH_SORT_ORDER.length;
+          brState.sortField = BRANCH_SORT_ORDER[nextIdx];
+          brState.visualAnchor = null;
+          refreshBranchVisibleState(brState);
+        }
         requestRender();
         return;
       }
       if (str === "/") {
-        searchQueryBeforeEdit = state.searchQuery;
-        searchDraft = state.searchQuery;
+        searchQueryBeforeEdit = currentState.searchQuery;
+        searchDraft = currentState.searchQuery;
         screen = "search";
         requestRender();
         return;
       }
-      if (str === "t") {
+      if (str === "t" && mode === "worktrees") {
         trashMode = !trashMode;
         requestRender();
         return;
       }
-      if (str === "b") {
+      if (str === "b" && mode === "worktrees") {
         deleteBranches = !deleteBranches;
         requestRender();
         return;
@@ -1072,7 +1636,7 @@ export async function runTui(options: TuiOptions): Promise<void> {
       if (str === "c") {
         activeTheme = activeTheme === "dark" ? "light" : "dark";
         UI = getTuiPalette(activeTheme);
-        state.statusLine = `Theme: ${activeTheme}`;
+        currentState.statusLine = `Theme: ${activeTheme}`;
         requestRender();
         return;
       }

@@ -1,4 +1,12 @@
 import path from "node:path";
+import {
+  cleanBranches,
+  filterBranches,
+  inspectBranches,
+  sortBranches,
+  type BranchFilterMode,
+  type BranchSortField,
+} from "./branches.js";
 import { cleanWorktrees } from "./cleaner.js";
 import {
   expandHome,
@@ -7,8 +15,8 @@ import {
   resolveEffectiveRoots,
   saveConfig,
 } from "./config.js";
-import { discoverWorktrees } from "./discovery.js";
-import { formatBytes, formatTable, shortenHome } from "./format.js";
+import { discoverRepositories, discoverWorktrees } from "./discovery.js";
+import { formatBranchTable, formatBytes, formatTable, shortenHome } from "./format.js";
 import { computeSizesInBackground, inspectWorktrees } from "./inspector.js";
 import {
   filterRecords,
@@ -18,12 +26,13 @@ import {
   type SortField,
 } from "./safety.js";
 import { runTui } from "./tui.js";
-import type { ThemeMode, WorktreeRecord } from "./types.js";
+import type { BranchRecord, ThemeMode, WorktreeRecord, WtsweepConfig } from "./types.js";
 
 const VERSION = "1.1.0";
 
 interface ParsedArgs {
-  command: "tui" | "scan" | "clean" | "config" | "help" | "version";
+  command: "tui" | "scan" | "clean" | "branches" | "config" | "help" | "version";
+  branchAction: "tui" | "scan" | "clean";
   positionals: string[];
   roots: string[];
   excludes: string[];
@@ -37,8 +46,8 @@ interface ParsedArgs {
   yes: boolean;
   onlySafe: boolean;
   olderThan?: string;
-  filter: FilterMode;
-  sort: SortField;
+  filter?: string;
+  sort?: string;
   theme?: ThemeMode;
   match?: string;
   pauseMs: number;
@@ -56,9 +65,23 @@ const VALID_FILTERS = new Set<FilterMode>([
 
 const VALID_SORTS = new Set<SortField>(["safety", "size", "age", "repo", "path"]);
 
+const VALID_BRANCH_FILTERS = new Set<BranchFilterMode>([
+  "all",
+  "safe",
+  "caution",
+  "danger",
+  "merged",
+  "gone",
+  "unmerged",
+  "checked-out",
+]);
+
+const VALID_BRANCH_SORTS = new Set<BranchSortField>(["safety", "age", "repo", "name"]);
+
 function parseCliArgs(argv: string[]): ParsedArgs {
   const parsed: ParsedArgs = {
     command: "tui",
+    branchAction: "tui",
     positionals: [],
     roots: [],
     excludes: [],
@@ -68,12 +91,11 @@ function parseCliArgs(argv: string[]): ParsedArgs {
     dryRun: false,
     yes: false,
     onlySafe: false,
-    filter: "all",
-    sort: "safety",
     pauseMs: 50,
   };
 
   let commandSet = false;
+  let branchActionSet = false;
   const takeValue = (idx: number, flag: string): [string, number] => {
     const val = argv[idx + 1];
     if (val === undefined || val.startsWith("-")) {
@@ -98,6 +120,21 @@ function parseCliArgs(argv: string[]): ParsedArgs {
       if (arg === "scan" || arg === "clean" || arg === "config" || arg === "tui") {
         parsed.command = arg;
         commandSet = true;
+        continue;
+      }
+      if (arg === "branches" || arg === "branch") {
+        parsed.command = "branches";
+        commandSet = true;
+        continue;
+      }
+      if (arg === "help") {
+        parsed.command = "help";
+        return parsed;
+      }
+    } else if (parsed.command === "branches" && !branchActionSet && !arg.startsWith("-")) {
+      if (arg === "tui" || arg === "scan" || arg === "clean") {
+        parsed.branchAction = arg;
+        branchActionSet = true;
         continue;
       }
       if (arg === "help") {
@@ -142,17 +179,11 @@ function parseCliArgs(argv: string[]): ParsedArgs {
       i = next;
     } else if (arg === "--filter") {
       const [val, next] = takeValue(i, arg);
-      if (!VALID_FILTERS.has(val as FilterMode)) {
-        throw new Error(`Invalid --filter "${val}". Expected: ${Array.from(VALID_FILTERS).join(", ")}`);
-      }
-      parsed.filter = val as FilterMode;
+      parsed.filter = val;
       i = next;
     } else if (arg === "--sort") {
       const [val, next] = takeValue(i, arg);
-      if (!VALID_SORTS.has(val as SortField)) {
-        throw new Error(`Invalid --sort "${val}". Expected: ${Array.from(VALID_SORTS).join(", ")}`);
-      }
-      parsed.sort = val as SortField;
+      parsed.sort = val;
       i = next;
     } else if (arg === "--match" || arg === "-m") {
       const [val, next] = takeValue(i, arg);
@@ -178,33 +209,60 @@ function parseCliArgs(argv: string[]): ParsedArgs {
     }
   }
 
+  if (parsed.command === "branches") {
+    if (parsed.filter && !VALID_BRANCH_FILTERS.has(parsed.filter as BranchFilterMode)) {
+      throw new Error(
+        `Invalid --filter "${parsed.filter}" for branches. Expected: ${Array.from(VALID_BRANCH_FILTERS).join(", ")}`,
+      );
+    }
+    if (parsed.sort && !VALID_BRANCH_SORTS.has(parsed.sort as BranchSortField)) {
+      throw new Error(
+        `Invalid --sort "${parsed.sort}" for branches. Expected: ${Array.from(VALID_BRANCH_SORTS).join(", ")}`,
+      );
+    }
+  } else {
+    if (parsed.filter && !VALID_FILTERS.has(parsed.filter as FilterMode)) {
+      throw new Error(
+        `Invalid --filter "${parsed.filter}". Expected: ${Array.from(VALID_FILTERS).join(", ")}`,
+      );
+    }
+    if (parsed.sort && !VALID_SORTS.has(parsed.sort as SortField)) {
+      throw new Error(
+        `Invalid --sort "${parsed.sort}". Expected: ${Array.from(VALID_SORTS).join(", ")}`,
+      );
+    }
+  }
+
   return parsed;
 }
 
 function printHelp(): void {
-  console.log(`wtsweep v${VERSION} — Scan, inspect, and safely clean hidden git worktrees
+  console.log(`wtsweep v${VERSION} — Scan, inspect, and safely clean hidden git worktrees & local branches
 
 Usage:
-  wtsweep [tui] [options]          Launch interactive TUI (default in TTY)
-  wtsweep scan [options]           Scan and print discovered worktrees
-  wtsweep clean [options]          Clean matching worktrees non-interactively
-  wtsweep config <action>          Manage ~/.config/wtsweep/config.json
+  wtsweep [tui] [options]                Launch interactive TUI (default in TTY)
+  wtsweep scan [options]                 Scan and print discovered worktrees
+  wtsweep clean [options]                Clean matching worktrees non-interactively
+  wtsweep branches [tui|scan|clean]      Manage & clean local git branches across repos
+  wtsweep config <action>                Manage ~/.config/wtsweep/config.json
 
 Options:
   -r, --root <dir>                 Scan root directory (repeatable; overrides defaults)
   -x, --exclude <name-or-path>     Extra directory name or path prefix to skip (repeatable)
       --max-depth <n>              Max directory traversal depth (default: 12)
       --no-size                    Skip disk usage estimation for faster scans
-      --filter <mode>              all | safe | caution | danger | dirty | prunable | orphan
-      --sort <field>               safety | size | age | repo | path
+      --filter <mode>              Worktrees: all | safe | caution | danger | dirty | prunable | orphan
+                                   Branches:  all | safe | caution | danger | merged | gone | unmerged | checked-out
+      --sort <field>               Worktrees: safety | size | age | repo | path
+                                   Branches:  safety | age | repo | name
       --theme <mode>               auto | dark | light (default: auto)
   -m, --match <text>               Case-insensitive substring match on path/repo/branch
       --older-than <duration>      Only include items older than e.g. 12h, 7d, 2w
       --only-safe                  Alias for --filter safe
       --trash                      Move removed directories to OS Trash (O(1) on same disk)
-      --delete-branches            Delete merged local branches after cleanup (git branch -d)
-  -f, --force                      Allow deleting dirty or locked worktrees
-  -n, --dry-run                    Preview cleanup without modifying disk
+      --delete-branches            Delete merged local branches after worktree cleanup (git branch -d)
+  -f, --force                      Allow deleting dirty/locked worktrees or unmerged/protected branches
+  -n, --dry-run                    Preview cleanup without modifying disk/refs
   -y, --yes                        Confirm non-interactive deletion
       --pause-ms <ms>              Yield pause between deletions (default: 50)
       --json                       Output JSON
@@ -250,13 +308,61 @@ async function runScan(args: ParsedArgs): Promise<WorktreeRecord[]> {
     }
   }
 
-  const mode = args.onlySafe ? "safe" : args.filter;
+  const mode: FilterMode = args.onlySafe
+    ? "safe"
+    : ((args.filter as FilterMode | undefined) ?? "all");
+  const sort: SortField = (args.sort as SortField | undefined) ?? "safety";
   const filtered = filterRecords(inspected, {
     mode,
     query: args.match,
     olderThanMs,
   });
-  return sortRecords(filtered, args.sort);
+  return sortRecords(filtered, sort);
+}
+
+async function runBranchScan(args: ParsedArgs): Promise<BranchRecord[]> {
+  const config = loadConfig();
+  const roots = resolveEffectiveRoots(args.roots, config);
+  const excludes = [...config.excludes, ...args.excludes];
+  const maxDepth = args.maxDepth ?? config.maxDepth;
+
+  const repos = await discoverRepositories({
+    roots,
+    excludes,
+    maxDepth,
+    concurrency: config.scanConcurrency,
+  });
+
+  const inspected = await inspectBranches(repos, {
+    concurrency: config.scanConcurrency,
+  });
+
+  let olderThanMs: number | null = null;
+  if (args.olderThan) {
+    olderThanMs = parseDurationMs(args.olderThan);
+    if (olderThanMs === null) {
+      throw new Error(`Invalid duration "${args.olderThan}". Example: 12h, 7d, 2w`);
+    }
+  }
+
+  const mode: BranchFilterMode = args.onlySafe
+    ? "safe"
+    : ((args.filter as BranchFilterMode | undefined) ?? "all");
+  const sort: BranchSortField = (args.sort as BranchSortField | undefined) ?? "safety";
+  const filtered = filterBranches(inspected, {
+    mode,
+    query: args.match,
+    olderThanMs,
+  });
+  return sortBranches(filtered, sort);
+}
+
+function resolveThemeHint(args: ParsedArgs, config: WtsweepConfig) {
+  return args.theme === "dark" || args.theme === "light"
+    ? args.theme
+    : config.theme === "dark" || config.theme === "light"
+      ? config.theme
+      : undefined;
 }
 
 async function handleConfigCommand(positionals: string[]): Promise<void> {
@@ -361,6 +467,96 @@ export async function main(argv: string[]): Promise<void> {
 
     const config = loadConfig();
 
+    if (args.command === "branches") {
+      if (args.branchAction === "tui" && process.stdin.isTTY && process.stdout.isTTY && !args.json) {
+        const roots = resolveEffectiveRoots(args.roots, config);
+        const excludes = [...config.excludes, ...args.excludes];
+        if (args.maxDepth !== undefined) {
+          config.maxDepth = args.maxDepth;
+        }
+        await runTui({
+          roots,
+          excludes,
+          config,
+          initialTrash: args.trash ?? config.defaultTrash,
+          initialDeleteBranches: args.deleteBranches ?? config.defaultDeleteBranches,
+          computeSize: !args.noSize,
+          theme: args.theme ?? config.theme,
+          initialMode: "branches",
+        });
+        return;
+      }
+
+      if (
+        args.branchAction === "scan" ||
+        (args.branchAction === "tui" && (!process.stdout.isTTY || args.json))
+      ) {
+        const records = await runBranchScan(args);
+        if (args.json) {
+          console.log(JSON.stringify(records, null, 2));
+        } else {
+          console.log(formatBranchTable(records, resolveThemeHint(args, config)));
+        }
+        return;
+      }
+
+      if (args.branchAction === "clean") {
+        const targets = await runBranchScan(args);
+        if (targets.length === 0) {
+          if (args.json) {
+            console.log(
+              JSON.stringify(
+                { deletedCount: 0, skippedCount: 0, failedCount: 0, results: [] },
+                null,
+                2,
+              ),
+            );
+          } else {
+            console.log("No matching local branches to clean.");
+          }
+          return;
+        }
+
+        if (!args.dryRun && !args.yes) {
+          console.log(formatBranchTable(targets, resolveThemeHint(args, config)));
+          console.error(
+            "\nRefusing to delete without --yes (or pass --dry-run to preview, or run `wtsweep branches` without arguments for interactive TUI).",
+          );
+          process.exitCode = 2;
+          return;
+        }
+
+        const summary = await cleanBranches(targets, {
+          force: args.force,
+          dryRun: args.dryRun,
+          pauseBetweenMs: args.pauseMs,
+          onProgress: args.json
+            ? undefined
+            : (ev) => {
+                if (ev.type === "finish") {
+                  const r = ev.result;
+                  const extra = r.message ? ` (${r.message})` : "";
+                  console.log(
+                    `[${ev.index}/${ev.total}] ${r.status.toUpperCase()} ${r.record.repoName}:${r.record.name} via ${r.method}${extra}`,
+                  );
+                }
+              },
+        });
+
+        if (args.json) {
+          console.log(JSON.stringify(summary, null, 2));
+        } else {
+          console.log(
+            `\nSummary: ${args.dryRun ? "would delete" : "deleted"} ${summary.deletedCount}, skipped ${summary.skippedCount}, failed ${summary.failedCount}`,
+          );
+        }
+        if (summary.failedCount > 0) {
+          process.exitCode = 1;
+        }
+        return;
+      }
+    }
+
     if (args.command === "tui" && process.stdin.isTTY && process.stdout.isTTY && !args.json) {
       const roots = resolveEffectiveRoots(args.roots, config);
       const excludes = [...config.excludes, ...args.excludes];
@@ -384,13 +580,7 @@ export async function main(argv: string[]): Promise<void> {
       if (args.json) {
         console.log(JSON.stringify(records, null, 2));
       } else {
-        const themeHint =
-          args.theme === "dark" || args.theme === "light"
-            ? args.theme
-            : config.theme === "dark" || config.theme === "light"
-              ? config.theme
-              : undefined;
-        console.log(formatTable(records, themeHint));
+        console.log(formatTable(records, resolveThemeHint(args, config)));
       }
       return;
     }

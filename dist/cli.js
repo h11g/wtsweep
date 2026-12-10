@@ -2,164 +2,11 @@ import { createRequire } from "node:module";
 var __require = /* @__PURE__ */ createRequire(import.meta.url);
 
 // src/cli.ts
-import path6 from "node:path";
+import path7 from "node:path";
 
-// src/cleaner.ts
-import { existsSync as existsSync2 } from "node:fs";
-import { lstat, mkdir, readdir, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises";
-import path2 from "node:path";
-
-// src/config.ts
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import os from "node:os";
-import path from "node:path";
-var DEFAULT_EXCLUDE_DIR_NAMES = new Set([
-  "Library",
-  "Applications",
-  "Movies",
-  "Music",
-  "Pictures",
-  "Public",
-  ".Trash",
-  "Trash",
-  "$RECYCLE.BIN",
-  "System Volume Information",
-  ".Spotlight-V100",
-  ".fseventsd",
-  ".DocumentRevisions-V100",
-  ".TemporaryItems",
-  "Photos Library.photoslibrary",
-  "node_modules",
-  ".pnpm-store",
-  ".npm",
-  ".nvm",
-  ".bun",
-  ".yarn",
-  ".cache",
-  "Cache",
-  "Caches",
-  "CachedData",
-  ".venv",
-  "venv",
-  "__pycache__",
-  ".tox",
-  ".pytest_cache",
-  ".mypy_cache",
-  ".ruff_cache",
-  ".cargo",
-  ".rustup",
-  "target",
-  "dist",
-  "build",
-  ".next",
-  ".nuxt",
-  ".turbo",
-  ".parcel-cache",
-  ".gradle",
-  ".m2",
-  "Pods",
-  "DerivedData",
-  ".terraform",
-  ".vagrant",
-  "vendor",
-  ".vscode",
-  ".vscode-server",
-  ".docker",
-  ".orbstack",
-  ".lima",
-  "go"
-]);
-var DEFAULT_CONFIG = {
-  roots: [],
-  excludes: [],
-  defaultTrash: false,
-  defaultDeleteBranches: false,
-  theme: "auto",
-  scanConcurrency: 4,
-  sizeConcurrency: 2,
-  deleteConcurrency: 1,
-  maxDepth: 12
-};
-function getHomeDir() {
-  const envHome = process.env.HOME || process.env.USERPROFILE;
-  return envHome && envHome.trim().length > 0 ? envHome : os.homedir();
-}
-function getConfigPath() {
-  const xdgConfig = process.env.XDG_CONFIG_HOME;
-  const base = xdgConfig && xdgConfig.trim().length > 0 ? xdgConfig : path.join(getHomeDir(), ".config");
-  return path.join(base, "wtsweep", "config.json");
-}
-function getDefaultScanRoots() {
-  const candidates = [getHomeDir(), os.tmpdir()];
-  const unique = [];
-  const seen = new Set;
-  for (const dir of candidates) {
-    if (!dir)
-      continue;
-    const resolved = path.resolve(dir);
-    if (!seen.has(resolved) && existsSync(resolved)) {
-      seen.add(resolved);
-      unique.push(resolved);
-    }
-  }
-  return unique;
-}
-function loadConfig(configPath = getConfigPath()) {
-  try {
-    if (!existsSync(configPath)) {
-      return { ...DEFAULT_CONFIG };
-    }
-    const raw = readFileSync(configPath, "utf8");
-    const parsed = JSON.parse(raw);
-    return {
-      roots: Array.isArray(parsed.roots) ? parsed.roots.filter((item) => typeof item === "string" && item.trim().length > 0) : [],
-      excludes: Array.isArray(parsed.excludes) ? parsed.excludes.filter((item) => typeof item === "string" && item.trim().length > 0) : [],
-      defaultTrash: typeof parsed.defaultTrash === "boolean" ? parsed.defaultTrash : DEFAULT_CONFIG.defaultTrash,
-      defaultDeleteBranches: typeof parsed.defaultDeleteBranches === "boolean" ? parsed.defaultDeleteBranches : DEFAULT_CONFIG.defaultDeleteBranches,
-      theme: parsed.theme === "dark" || parsed.theme === "light" || parsed.theme === "auto" ? parsed.theme : DEFAULT_CONFIG.theme,
-      scanConcurrency: clampInt(parsed.scanConcurrency, 1, 16, DEFAULT_CONFIG.scanConcurrency),
-      sizeConcurrency: clampInt(parsed.sizeConcurrency, 1, 8, DEFAULT_CONFIG.sizeConcurrency),
-      deleteConcurrency: clampInt(parsed.deleteConcurrency, 1, 4, DEFAULT_CONFIG.deleteConcurrency),
-      maxDepth: clampInt(parsed.maxDepth, 2, 32, DEFAULT_CONFIG.maxDepth)
-    };
-  } catch {
-    return { ...DEFAULT_CONFIG };
-  }
-}
-function saveConfig(config, configPath = getConfigPath()) {
-  const dir = path.dirname(configPath);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(configPath, `${JSON.stringify(config, null, 2)}
-`, "utf8");
-}
-function resolveEffectiveRoots(cliRoots, config) {
-  const raw = cliRoots.length > 0 ? cliRoots : config.roots.length > 0 ? [...getDefaultScanRoots(), ...config.roots] : getDefaultScanRoots();
-  const seen = new Set;
-  const resolvedList = [];
-  for (const r of raw) {
-    const expanded = expandHome(r);
-    const abs = path.resolve(expanded);
-    if (!seen.has(abs)) {
-      seen.add(abs);
-      resolvedList.push(abs);
-    }
-  }
-  return resolvedList;
-}
-function expandHome(inputPath) {
-  if (inputPath === "~")
-    return getHomeDir();
-  if (inputPath.startsWith("~/") || inputPath.startsWith("~\\")) {
-    return path.join(getHomeDir(), inputPath.slice(2));
-  }
-  return inputPath;
-}
-function clampInt(value, min, max, fallback) {
-  if (typeof value !== "number" || !Number.isFinite(value))
-    return fallback;
-  const rounded = Math.trunc(value);
-  return Math.min(max, Math.max(min, rounded));
-}
+// src/branches.ts
+import { existsSync as existsSync2, realpathSync } from "node:fs";
+import path3 from "node:path";
 
 // src/exec.ts
 import { spawn } from "node:child_process";
@@ -273,753 +120,9 @@ function yieldToEventLoop(ms = 0) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// src/cleaner.ts
-async function gentleRemoveDir(targetDir, signal) {
-  if (!existsSync2(targetDir))
-    return;
-  const stack = [{ dir: targetDir, expanded: false }];
-  let opsCount = 0;
-  while (stack.length > 0) {
-    if (signal?.aborted) {
-      throw new Error("Aborted");
-    }
-    const current = stack[stack.length - 1];
-    if (current.expanded) {
-      stack.pop();
-      try {
-        await rmdir(current.dir);
-      } catch {
-        await rm(current.dir, { recursive: true, force: true });
-      }
-      opsCount++;
-      if (opsCount % 80 === 0) {
-        await yieldToEventLoop(2);
-      }
-      continue;
-    }
-    current.expanded = true;
-    let entries;
-    try {
-      entries = await readdir(current.dir, { withFileTypes: true });
-    } catch {
-      stack.pop();
-      continue;
-    }
-    for (const entry of entries) {
-      if (signal?.aborted)
-        throw new Error("Aborted");
-      const entryPath = path2.join(current.dir, entry.name);
-      if (entry.isDirectory()) {
-        stack.push({ dir: entryPath, expanded: false });
-      } else {
-        try {
-          await unlink(entryPath);
-        } catch {
-          try {
-            const st = await lstat(entryPath);
-            if (st.isDirectory()) {
-              stack.push({ dir: entryPath, expanded: false });
-            }
-          } catch {}
-        }
-        opsCount++;
-        if (opsCount % 80 === 0) {
-          await yieldToEventLoop(2);
-        }
-      }
-    }
-  }
-}
-function buildUniqueTrashName(baseName) {
-  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const rand = Math.random().toString(36).slice(2, 7);
-  return `${baseName}-${stamp}-${rand}`;
-}
-async function moveToTrash(targetPath, trashDirOverride, signal) {
-  const baseName = path2.basename(targetPath) || "worktree";
-  const uniqueName = buildUniqueTrashName(baseName);
-  if (trashDirOverride) {
-    await mkdir(trashDirOverride, { recursive: true });
-    const destination = path2.join(trashDirOverride, uniqueName);
-    try {
-      await rename(targetPath, destination);
-      return { destination, method: "rename->Trash" };
-    } catch (err) {
-      const code = err.code;
-      if (code === "EXDEV") {
-        const res = await execCommand("mv", [targetPath, destination], {
-          signal,
-          lowPriority: true,
-          timeoutMs: 120000
-        });
-        if (res.exitCode !== 0) {
-          throw new Error(res.stderr.trim() || "Failed to move worktree to Trash");
-        }
-        return { destination, method: "mv->Trash" };
-      }
-      throw err;
-    }
-  }
-  if (process.platform === "darwin") {
-    const trashDir = path2.join(getHomeDir(), ".Trash");
-    const destination = path2.join(trashDir, uniqueName);
-    try {
-      await mkdir(trashDir, { recursive: true });
-      await rename(targetPath, destination);
-      return { destination, method: "rename->Trash" };
-    } catch (err) {
-      const code = err.code;
-      if (code === "EPERM" || code === "EACCES") {
-        const escaped = targetPath.replace(/\\/g, "\\\\").replace(/"/g, "\\\"");
-        const osa = await execCommand("osascript", ["-e", `tell application "Finder" to delete POSIX file "${escaped}"`], { signal, lowPriority: true, timeoutMs: 30000 });
-        if (osa.exitCode === 0) {
-          return { destination: `~/.Trash/${baseName}`, method: "finder->Trash" };
-        }
-        throw new Error(osa.stderr.trim() || "Permission denied moving worktree to ~/.Trash");
-      }
-      if (code === "EXDEV") {
-        const res = await execCommand("mv", [targetPath, destination], {
-          signal,
-          lowPriority: true,
-          timeoutMs: 120000
-        });
-        if (res.exitCode !== 0) {
-          throw new Error(res.stderr.trim() || "Failed to move worktree to Trash");
-        }
-        return { destination, method: "mv->Trash" };
-      }
-      throw err;
-    }
-  }
-  if (process.platform === "linux") {
-    const xdgData = process.env.XDG_DATA_HOME && process.env.XDG_DATA_HOME.trim().length > 0 ? process.env.XDG_DATA_HOME : path2.join(getHomeDir(), ".local", "share");
-    const trashFilesDir = path2.join(xdgData, "Trash", "files");
-    const trashInfoDir = path2.join(xdgData, "Trash", "info");
-    await mkdir(trashFilesDir, { recursive: true });
-    await mkdir(trashInfoDir, { recursive: true });
-    const destination = path2.join(trashFilesDir, uniqueName);
-    const deletionDate = new Date().toISOString().slice(0, 19);
-    const trashInfoContent = `[Trash Info]
-Path=${encodeURI(targetPath)}
-DeletionDate=${deletionDate}
-`;
-    try {
-      await rename(targetPath, destination);
-      await writeFile(path2.join(trashInfoDir, `${uniqueName}.trashinfo`), trashInfoContent, "utf8");
-      return { destination, method: "rename->XDG-Trash" };
-    } catch (err) {
-      const code = err.code;
-      if (code === "EXDEV") {
-        const res = await execCommand("mv", [targetPath, destination], {
-          signal,
-          lowPriority: true,
-          timeoutMs: 120000
-        });
-        if (res.exitCode !== 0) {
-          throw new Error(res.stderr.trim() || "Failed to move worktree to XDG Trash");
-        }
-        await writeFile(path2.join(trashInfoDir, `${uniqueName}.trashinfo`), trashInfoContent, "utf8");
-        return { destination, method: "mv->XDG-Trash" };
-      }
-      throw err;
-    }
-  }
-  throw new Error(`--trash is not supported on platform ${process.platform}`);
-}
-async function tryDeleteMergedBranch(mainRepoPath, branch, merged, signal) {
-  if (!mainRepoPath || !branch || merged !== true)
-    return null;
-  if (branch === "main" || branch === "master" || branch === "HEAD")
-    return null;
-  const res = await execCommand("git", ["-C", mainRepoPath, "branch", "-d", branch], {
-    signal,
-    lowPriority: true,
-    timeoutMs: 1e4
-  });
-  return res.exitCode === 0 ? branch : null;
-}
-async function cleanWorktrees(targets, options) {
-  const results = [];
-  const reposToPrune = new Set;
-  const pendingBranchDeletes = [];
-  const branchesDeleted = [];
-  for (let i = 0;i < targets.length; i++) {
-    if (options.signal?.aborted)
-      break;
-    const record = targets[i];
-    options.onProgress?.({ type: "start", index: i + 1, total: targets.length, record });
-    const requiresForce = record.dirty || record.locked;
-    if (requiresForce && !options.force) {
-      const result = {
-        record,
-        status: "skipped",
-        method: "protected",
-        branchDeleted: null,
-        freedBytes: 0,
-        message: `Skipped (${record.safetyReasons.join("; ")}) — pass --force to delete`
-      };
-      results.push(result);
-      options.onProgress?.({ type: "finish", index: i + 1, total: targets.length, result });
-      continue;
-    }
-    if (options.dryRun) {
-      const plannedMethod = record.kind === "prunable" ? "git worktree prune" : options.trash ? "move to trash + prune" : record.kind === "orphan" ? "gentle rm" : "git worktree remove";
-      const result = {
-        record,
-        status: "dry-run",
-        method: plannedMethod,
-        branchDeleted: options.deleteBranches && record.merged === true && record.branch ? record.branch : null,
-        freedBytes: record.sizeBytes ?? 0
-      };
-      results.push(result);
-      options.onProgress?.({ type: "finish", index: i + 1, total: targets.length, result });
-      continue;
-    }
-    const queueBranchDeleteIfEnabled = (resultIndex) => {
-      if (options.deleteBranches && record.mainRepoPath && record.branch && record.merged === true) {
-        pendingBranchDeletes.push({
-          mainRepoPath: record.mainRepoPath,
-          branch: record.branch,
-          merged: record.merged,
-          resultIndex
-        });
-      }
-    };
-    let result;
-    try {
-      if (record.kind === "prunable") {
-        if (record.locked && record.gitdir && existsSync2(path2.join(record.gitdir, "locked"))) {
-          await unlink(path2.join(record.gitdir, "locked"));
-        }
-        if (record.mainRepoPath && existsSync2(record.mainRepoPath)) {
-          reposToPrune.add(record.mainRepoPath);
-        } else if (record.gitdir && existsSync2(record.gitdir)) {
-          await gentleRemoveDir(record.gitdir, options.signal);
-        }
-        queueBranchDeleteIfEnabled(results.length);
-        result = {
-          record,
-          status: "pruned",
-          method: "git worktree prune",
-          branchDeleted: null,
-          freedBytes: 0
-        };
-      } else if (record.kind === "orphan") {
-        if (options.trash) {
-          const moved = await moveToTrash(record.path, options.trashDir, options.signal);
-          result = {
-            record,
-            status: "trashed",
-            method: moved.method,
-            branchDeleted: null,
-            freedBytes: record.sizeBytes ?? 0,
-            message: moved.destination
-          };
-        } else {
-          await gentleRemoveDir(record.path, options.signal);
-          result = {
-            record,
-            status: "removed",
-            method: "gentle-rm",
-            branchDeleted: null,
-            freedBytes: record.sizeBytes ?? 0
-          };
-        }
-      } else if (options.trash) {
-        if (record.locked && record.mainRepoPath) {
-          await execCommand("git", ["-C", record.mainRepoPath, "worktree", "unlock", record.path], {
-            signal: options.signal,
-            lowPriority: true
-          });
-        }
-        const moved = await moveToTrash(record.path, options.trashDir, options.signal);
-        if (record.mainRepoPath) {
-          reposToPrune.add(record.mainRepoPath);
-        }
-        queueBranchDeleteIfEnabled(results.length);
-        result = {
-          record,
-          status: "trashed",
-          method: `${moved.method} + prune`,
-          branchDeleted: null,
-          freedBytes: record.sizeBytes ?? 0,
-          message: moved.destination
-        };
-      } else {
-        if (record.locked && record.mainRepoPath && options.force) {
-          await execCommand("git", ["-C", record.mainRepoPath, "worktree", "unlock", record.path], {
-            signal: options.signal,
-            lowPriority: true
-          });
-        }
-        let removedViaGit = false;
-        let lastErr = "";
-        if (record.mainRepoPath && existsSync2(record.mainRepoPath)) {
-          const args = ["-C", record.mainRepoPath, "worktree", "remove"];
-          if (options.force)
-            args.push("--force");
-          args.push(record.path);
-          const gitRes = await execCommand("git", args, {
-            signal: options.signal,
-            lowPriority: true,
-            timeoutMs: 120000
-          });
-          if (gitRes.exitCode === 0) {
-            removedViaGit = true;
-          } else {
-            lastErr = gitRes.stderr.trim();
-          }
-        }
-        if (!removedViaGit) {
-          if (options.force || !existsSync2(record.path)) {
-            await gentleRemoveDir(record.path, options.signal);
-            if (record.mainRepoPath) {
-              reposToPrune.add(record.mainRepoPath);
-            }
-          } else {
-            throw new Error(lastErr || "git worktree remove failed");
-          }
-        }
-        queueBranchDeleteIfEnabled(results.length);
-        result = {
-          record,
-          status: "removed",
-          method: removedViaGit ? "git worktree remove" : "gentle-rm + prune",
-          branchDeleted: null,
-          freedBytes: record.sizeBytes ?? 0
-        };
-      }
-    } catch (err) {
-      result = {
-        record,
-        status: "failed",
-        method: "error",
-        branchDeleted: null,
-        freedBytes: 0,
-        message: err instanceof Error ? err.message : String(err)
-      };
-    }
-    results.push(result);
-    options.onProgress?.({ type: "finish", index: i + 1, total: targets.length, result });
-    if (options.pauseBetweenMs > 0 && i < targets.length - 1) {
-      await yieldToEventLoop(options.pauseBetweenMs);
-    }
-  }
-  if (!options.dryRun && !options.signal?.aborted) {
-    for (const repoPath of reposToPrune) {
-      await execCommand("git", ["-C", repoPath, "worktree", "prune"], {
-        signal: options.signal,
-        lowPriority: true,
-        timeoutMs: 15000
-      });
-    }
-    for (const pending of pendingBranchDeletes) {
-      if (options.signal?.aborted)
-        break;
-      const deletedBranch = await tryDeleteMergedBranch(pending.mainRepoPath, pending.branch, pending.merged, options.signal);
-      if (deletedBranch) {
-        branchesDeleted.push(deletedBranch);
-        if (results[pending.resultIndex]) {
-          results[pending.resultIndex].branchDeleted = deletedBranch;
-        }
-      }
-    }
-  }
-  let removedCount = 0;
-  let skippedCount = 0;
-  let failedCount = 0;
-  let freedBytes = 0;
-  for (const r of results) {
-    if (r.status === "removed" || r.status === "trashed" || r.status === "pruned") {
-      removedCount++;
-      freedBytes += r.freedBytes;
-    } else if (r.status === "skipped") {
-      skippedCount++;
-    } else if (r.status === "failed") {
-      failedCount++;
-    } else if (r.status === "dry-run") {
-      removedCount++;
-      freedBytes += r.freedBytes;
-    }
-  }
-  return {
-    results,
-    removedCount,
-    skippedCount,
-    failedCount,
-    freedBytes,
-    branchesDeleted
-  };
-}
-
-// src/discovery.ts
-import { existsSync as existsSync3, lstatSync, readFileSync as readFileSync2, realpathSync } from "node:fs";
-import { lstat as lstat2, readdir as readdir2, readFile } from "node:fs/promises";
-import path3 from "node:path";
-function safeRealpath(target) {
-  try {
-    return realpathSync(target);
-  } catch {
-    return path3.resolve(target);
-  }
-}
-function parseGitdirFileContent(content) {
-  const firstLine = content.split(/\r?\n/, 1)[0]?.trim();
-  if (!firstLine)
-    return null;
-  const match = /^gitdir:\s*(.+)$/i.exec(firstLine);
-  return match ? match[1].trim() : null;
-}
-function isWorktreeGitdirPath(gitdirPath) {
-  const normalized = gitdirPath.replace(/\\/g, "/").replace(/\/+$/, "");
-  if (normalized.includes("/.git/modules/") || normalized.includes("/modules/")) {
-    return false;
-  }
-  const parts = normalized.split("/");
-  return parts.length >= 2 && parts[parts.length - 2] === "worktrees";
-}
-function deriveMainRepoFromGitdir(gitdir) {
-  const commondirFile = path3.join(gitdir, "commondir");
-  if (existsSync3(commondirFile)) {
-    try {
-      const rel = readFileSync2(commondirFile, "utf8").trim();
-      const commonDir = path3.resolve(gitdir, rel);
-      if (path3.basename(commonDir) === ".git") {
-        return path3.dirname(commonDir);
-      }
-      return commonDir;
-    } catch {}
-  }
-  const normalized = gitdir.replace(/\\/g, "/").replace(/\/+$/, "");
-  const marker = "/.git/worktrees/";
-  const idx = normalized.lastIndexOf(marker);
-  if (idx !== -1) {
-    return normalized.slice(0, idx) || "/";
-  }
-  const bareMarker = "/worktrees/";
-  const bareIdx = normalized.lastIndexOf(bareMarker);
-  if (bareIdx !== -1) {
-    return normalized.slice(0, bareIdx) || "/";
-  }
-  return null;
-}
-function stripTrailingGitSuffix(gitFilePath) {
-  const normalized = gitFilePath.replace(/[/\\]+$/, "");
-  if (path3.basename(normalized) === ".git") {
-    return path3.dirname(normalized);
-  }
-  return normalized;
-}
-function isExcluded(dirPath, dirName, excludeNames, excludePaths) {
-  if (excludeNames.has(dirName))
-    return true;
-  const normalized = path3.resolve(dirPath);
-  for (const prefix of excludePaths) {
-    if (normalized === prefix || normalized.startsWith(prefix + path3.sep)) {
-      return true;
-    }
-  }
-  return false;
-}
-async function discoverWorktrees(options) {
-  const excludeNames = new Set(DEFAULT_EXCLUDE_DIR_NAMES);
-  const excludePaths = [];
-  for (const entry of options.excludes) {
-    const trimmed = entry.trim();
-    if (!trimmed)
-      continue;
-    if (trimmed.includes("/") || trimmed.includes("\\")) {
-      excludePaths.push(path3.resolve(trimmed));
-    } else {
-      excludeNames.add(trimmed);
-    }
-  }
-  const discovered = new Map;
-  const visitedRealDirs = new Set;
-  const inspectedMainGitDirs = new Set;
-  const addRecord = (record) => {
-    const existing = discovered.get(record.id);
-    if (!existing) {
-      discovered.set(record.id, record);
-      return;
-    }
-    if (existing.kind === "orphan" && record.kind === "linked") {
-      discovered.set(record.id, record);
-    }
-  };
-  const inspectRepoWorktreesDir = async (gitDir, mainRepoPath) => {
-    const realGitDir = safeRealpath(gitDir);
-    if (inspectedMainGitDirs.has(realGitDir))
-      return;
-    inspectedMainGitDirs.add(realGitDir);
-    const worktreesMetaDir = path3.join(realGitDir, "worktrees");
-    if (!existsSync3(worktreesMetaDir))
-      return;
-    let entries;
-    try {
-      entries = await readdir2(worktreesMetaDir);
-    } catch {
-      return;
-    }
-    for (const wtName of entries) {
-      if (options.signal?.aborted)
-        return;
-      const metaDir = path3.join(worktreesMetaDir, wtName);
-      try {
-        const metaStat = await lstat2(metaDir);
-        if (!metaStat.isDirectory())
-          continue;
-      } catch {
-        continue;
-      }
-      const gitdirPtrFile = path3.join(metaDir, "gitdir");
-      if (!existsSync3(gitdirPtrFile))
-        continue;
-      let targetGitFileRaw = "";
-      try {
-        targetGitFileRaw = (await readFile(gitdirPtrFile, "utf8")).trim();
-      } catch {
-        continue;
-      }
-      if (!targetGitFileRaw)
-        continue;
-      const resolvedGitFile = path3.isAbsolute(targetGitFileRaw) ? path3.resolve(targetGitFileRaw) : path3.resolve(metaDir, targetGitFileRaw);
-      const wtPath = stripTrailingGitSuffix(resolvedGitFile);
-      const canonicalWtPath = existsSync3(wtPath) ? safeRealpath(wtPath) : wtPath;
-      const lockedFile = path3.join(metaDir, "locked");
-      let locked = false;
-      let lockReason = null;
-      if (existsSync3(lockedFile)) {
-        locked = true;
-        try {
-          lockReason = (await readFile(lockedFile, "utf8")).trim() || null;
-        } catch {
-          lockReason = null;
-        }
-      }
-      const wtExists = existsSync3(wtPath) && existsSync3(resolvedGitFile);
-      if (wtExists) {
-        addRecord({
-          id: `path:${canonicalWtPath}`,
-          kind: "linked",
-          path: canonicalWtPath,
-          gitdir: metaDir,
-          mainRepoPath: safeRealpath(mainRepoPath),
-          worktreeName: wtName,
-          locked,
-          lockReason,
-          prunableReason: null
-        });
-      } else {
-        addRecord({
-          id: `prunable:${realGitDir}::${wtName}`,
-          kind: "prunable",
-          path: wtPath,
-          gitdir: metaDir,
-          mainRepoPath: safeRealpath(mainRepoPath),
-          worktreeName: wtName,
-          locked,
-          lockReason,
-          prunableReason: "worktree directory missing"
-        });
-      }
-    }
-  };
-  const inspectDotGitFile = async (wtDir, dotGitPath) => {
-    let content = "";
-    try {
-      content = await readFile(dotGitPath, "utf8");
-    } catch {
-      return;
-    }
-    const rawGitdir = parseGitdirFileContent(content);
-    if (!rawGitdir)
-      return;
-    const resolvedGitdir = path3.isAbsolute(rawGitdir) ? path3.resolve(rawGitdir) : path3.resolve(wtDir, rawGitdir);
-    if (!isWorktreeGitdirPath(resolvedGitdir)) {
-      return;
-    }
-    const canonicalWtPath = safeRealpath(wtDir);
-    const worktreeName = path3.basename(resolvedGitdir);
-    const mainRepoPath = deriveMainRepoFromGitdir(resolvedGitdir);
-    const gitdirExists = existsSync3(resolvedGitdir);
-    if (gitdirExists && mainRepoPath && existsSync3(mainRepoPath)) {
-      const mainGitDir = existsSync3(path3.join(mainRepoPath, ".git")) ? path3.join(mainRepoPath, ".git") : mainRepoPath;
-      await inspectRepoWorktreesDir(mainGitDir, mainRepoPath);
-      if (!discovered.has(`path:${canonicalWtPath}`)) {
-        const lockedFile = path3.join(resolvedGitdir, "locked");
-        let locked = false;
-        let lockReason = null;
-        if (existsSync3(lockedFile)) {
-          locked = true;
-          try {
-            lockReason = (await readFile(lockedFile, "utf8")).trim() || null;
-          } catch {
-            lockReason = null;
-          }
-        }
-        addRecord({
-          id: `path:${canonicalWtPath}`,
-          kind: "linked",
-          path: canonicalWtPath,
-          gitdir: safeRealpath(resolvedGitdir),
-          mainRepoPath: safeRealpath(mainRepoPath),
-          worktreeName,
-          locked,
-          lockReason,
-          prunableReason: null
-        });
-      }
-    } else {
-      addRecord({
-        id: `path:${canonicalWtPath}`,
-        kind: "orphan",
-        path: canonicalWtPath,
-        gitdir: resolvedGitdir,
-        mainRepoPath,
-        worktreeName,
-        locked: false,
-        lockReason: null,
-        prunableReason: null
-      });
-    }
-  };
-  const queue = [];
-  for (const root of options.roots) {
-    const resolved = path3.resolve(root);
-    if (!existsSync3(resolved))
-      continue;
-    try {
-      const stat = lstatSync(resolved);
-      if (!stat.isDirectory())
-        continue;
-    } catch {
-      continue;
-    }
-    const real = safeRealpath(resolved);
-    if (!visitedRealDirs.has(real)) {
-      visitedRealDirs.add(real);
-      queue.push({ dir: real, depth: 0 });
-    }
-  }
-  let dirsScanned = 0;
-  let activeWorkers = 0;
-  await new Promise((resolveAll) => {
-    const concurrency = Math.max(1, options.concurrency);
-    const scheduleNext = () => {
-      if (options.signal?.aborted) {
-        if (activeWorkers === 0)
-          resolveAll();
-        return;
-      }
-      while (activeWorkers < concurrency && queue.length > 0) {
-        const next = queue.pop();
-        activeWorkers++;
-        processDir(next).finally(() => {
-          activeWorkers--;
-          if (queue.length === 0 && activeWorkers === 0) {
-            resolveAll();
-          } else {
-            scheduleNext();
-          }
-        });
-      }
-      if (queue.length === 0 && activeWorkers === 0) {
-        resolveAll();
-      }
-    };
-    const processDir = async ({ dir, depth }) => {
-      if (options.signal?.aborted)
-        return;
-      dirsScanned++;
-      if (dirsScanned % 40 === 0) {
-        options.onProgress?.({
-          phase: "discovering",
-          dirsScanned,
-          foundCount: discovered.size,
-          currentDir: dir
-        });
-        await yieldToEventLoop(0);
-      }
-      let entries;
-      try {
-        entries = await readdir2(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      let hasDotGit = false;
-      let isLinkedWorktreeDir = false;
-      let looksLikeBareRepo = false;
-      let hasHead = false;
-      let hasObjects = false;
-      let hasWorktreesDir = false;
-      for (const entry of entries) {
-        if (entry.name === ".git") {
-          hasDotGit = true;
-          const dotGitPath = path3.join(dir, ".git");
-          if (entry.isFile()) {
-            isLinkedWorktreeDir = true;
-            await inspectDotGitFile(dir, dotGitPath);
-          } else if (entry.isDirectory()) {
-            await inspectRepoWorktreesDir(dotGitPath, dir);
-          } else if (entry.isSymbolicLink()) {
-            try {
-              const st = lstatSync(safeRealpath(dotGitPath));
-              if (st.isFile()) {
-                isLinkedWorktreeDir = true;
-                await inspectDotGitFile(dir, dotGitPath);
-              } else if (st.isDirectory()) {
-                await inspectRepoWorktreesDir(dotGitPath, dir);
-              }
-            } catch {}
-          }
-        } else if (entry.name === "HEAD" && entry.isFile()) {
-          hasHead = true;
-        } else if (entry.name === "objects" && entry.isDirectory()) {
-          hasObjects = true;
-        } else if (entry.name === "worktrees" && entry.isDirectory()) {
-          hasWorktreesDir = true;
-        }
-      }
-      looksLikeBareRepo = !hasDotGit && hasHead && hasObjects && hasWorktreesDir;
-      if (looksLikeBareRepo) {
-        await inspectRepoWorktreesDir(dir, dir);
-      }
-      if (depth >= options.maxDepth || looksLikeBareRepo) {
-        return;
-      }
-      for (const entry of entries) {
-        if (!entry.isDirectory())
-          continue;
-        if (entry.name === ".git")
-          continue;
-        if (isLinkedWorktreeDir && !entry.name.startsWith("."))
-          continue;
-        const childPath = path3.join(dir, entry.name);
-        if (isExcluded(childPath, entry.name, excludeNames, excludePaths)) {
-          continue;
-        }
-        const realChild = safeRealpath(childPath);
-        if (visitedRealDirs.has(realChild))
-          continue;
-        visitedRealDirs.add(realChild);
-        queue.push({ dir: realChild, depth: depth + 1 });
-      }
-    };
-    scheduleNext();
-  });
-  options.onProgress?.({
-    phase: "discovering",
-    dirsScanned,
-    foundCount: discovered.size,
-    currentDir: ""
-  });
-  return Array.from(discovered.values()).sort((a, b) => a.path.localeCompare(b.path));
-}
-
 // src/format.ts
-import os2 from "node:os";
-import path4 from "node:path";
+import os from "node:os";
+import path from "node:path";
 
 // src/theme.ts
 var DARK_PALETTE = {
@@ -1214,12 +317,12 @@ function formatRelativeTime(timestampMs, nowMs = Date.now()) {
   return `${diffYears}y ago`;
 }
 function shortenHome(targetPath) {
-  const home = os2.homedir();
+  const home = os.homedir();
   if (!home)
     return targetPath;
   if (targetPath === home)
     return "~";
-  if (targetPath.startsWith(home + path4.sep)) {
+  if (targetPath.startsWith(home + path.sep)) {
     return `~${targetPath.slice(home.length)}`;
   }
   return targetPath;
@@ -1322,12 +425,75 @@ function formatTable(records, themeHint) {
   return lines.join(`
 `);
 }
+function branchStatusSummary(record) {
+  if (record.checkedOutPath !== null) {
+    return record.isCurrent ? "checked-out" : "checked-out (wt)";
+  }
+  const parts = [];
+  if (record.merged === true) {
+    parts.push("merged");
+  } else if (record.merged === false) {
+    parts.push("unmerged");
+  } else {
+    parts.push("unknown");
+  }
+  if (record.upstreamGone) {
+    parts.push("gone");
+  } else if (record.upstream && record.merged === false && (record.upstreamAhead === null || record.upstreamAhead === 0)) {
+    parts.push("synced");
+  }
+  if (record.upstreamAhead && record.upstreamAhead > 0) {
+    parts.push(`↑${record.upstreamAhead}`);
+  } else if (record.merged === false && record.aheadCount && record.aheadCount > 0) {
+    parts.push(`ahead:${record.aheadCount}`);
+  }
+  return parts.join(" ");
+}
+function formatBranchTable(records, themeHint) {
+  if (records.length === 0) {
+    return "No local branches found.";
+  }
+  const theme = themeHint ?? detectThemeFromEnv() ?? "dark";
+  const headers = ["SAFETY", "KIND", "REPO", "BRANCH", "STATE", "AGE", "UPSTREAM", "COMMIT"];
+  const rows = records.map((r) => [
+    r.safety.toUpperCase(),
+    r.kind,
+    r.repoName,
+    r.name,
+    branchStatusSummary(r),
+    formatRelativeTime(r.lastActiveMs),
+    r.upstream ? `${r.upstream}${r.upstreamGone ? " [gone]" : ""}` : "-",
+    r.lastCommitSubject ?? (r.headSha ? `@${r.headSha}` : "-")
+  ]);
+  const widths = headers.map((h, i) => Math.min(i === 7 ? 52 : 28, Math.max(h.length, ...rows.map((row) => row[i].length))));
+  const formatRow = (cols) => cols.map((col, idx) => padRight(truncate(col, widths[idx]), widths[idx])).join("  ");
+  const lines = [
+    formatRow(headers),
+    widths.map((w) => "-".repeat(w)).join("  "),
+    ...rows.map((row) => {
+      const line = formatRow(row);
+      if (!useColor)
+        return line;
+      const tier = row[0].toLowerCase();
+      const color = tableTierColor(tier, theme);
+      return `${color}${padRight(row[0], widths[0])}${ansi.reset}${line.slice(widths[0])}`;
+    })
+  ];
+  const safeCount = records.filter((r) => r.safety === "safe").length;
+  const cautionCount = records.filter((r) => r.safety === "caution").length;
+  const dangerCount = records.filter((r) => r.safety === "danger").length;
+  const repoCount = new Set(records.map((r) => r.repoPath)).size;
+  lines.push("");
+  lines.push(`Total: ${records.length} branches (safe: ${safeCount}, caution: ${cautionCount}, danger: ${dangerCount}) across ${repoCount} repo(s)`);
+  return lines.join(`
+`);
+}
 
 // src/inspector.ts
-import { existsSync as existsSync4 } from "node:fs";
-import { lstat as lstat3, readdir as readdir3, readFile as readFile2 } from "node:fs/promises";
-import os3 from "node:os";
-import path5 from "node:path";
+import { existsSync } from "node:fs";
+import { lstat, readdir, readFile } from "node:fs/promises";
+import os2 from "node:os";
+import path2 from "node:path";
 
 // src/safety.ts
 function classifySafety(record) {
@@ -1480,11 +646,11 @@ function detectSourceHint(wtPath) {
         return label;
     }
   }
-  const tmpDir = os3.tmpdir().replace(/\\/g, "/").replace(/\/+$/, "");
+  const tmpDir = os2.tmpdir().replace(/\\/g, "/").replace(/\/+$/, "");
   if (normalized.startsWith("/tmp/") || normalized.startsWith("/private/tmp/") || tmpDir && normalized.startsWith(`${tmpDir}/`)) {
     return "tmp";
   }
-  const home = os3.homedir().replace(/\\/g, "/").replace(/\/+$/, "");
+  const home = os2.homedir().replace(/\\/g, "/").replace(/\/+$/, "");
   if (home && normalized.startsWith(`${home}/.`)) {
     const rest = normalized.slice(home.length + 1);
     const firstSeg = rest.split("/", 1)[0];
@@ -1496,7 +662,7 @@ function detectSourceHint(wtPath) {
 }
 async function safeMtimeMs(targetPath) {
   try {
-    const st = await lstat3(targetPath);
+    const st = await lstat(targetPath);
     return st.mtimeMs;
   } catch {
     return null;
@@ -1506,7 +672,7 @@ async function readHeadMetadata(gitdir) {
   if (!gitdir)
     return { branch: null, headSha: null, detached: false };
   try {
-    const raw = (await readFile2(path5.join(gitdir, "HEAD"), "utf8")).trim();
+    const raw = (await readFile(path2.join(gitdir, "HEAD"), "utf8")).trim();
     if (raw.startsWith("ref:")) {
       const ref = raw.slice(4).trim();
       const branch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
@@ -1568,7 +734,7 @@ async function inspectWorktrees(discovered, options) {
   }, options.signal);
 }
 async function inspectSingleWorktree(raw, baseRefCache, signal) {
-  const mainRepoName = raw.mainRepoPath ? path5.basename(raw.mainRepoPath) || raw.mainRepoPath : "<unknown>";
+  const mainRepoName = raw.mainRepoPath ? path2.basename(raw.mainRepoPath) || raw.mainRepoPath : "<unknown>";
   const sourceHint = detectSourceHint(raw.path);
   if (raw.kind === "prunable") {
     const headMeta = await readHeadMetadata(raw.gitdir);
@@ -1576,7 +742,7 @@ async function inspectSingleWorktree(raw, baseRefCache, signal) {
     let merged = null;
     let mergedInto = null;
     const targetRef = headMeta.branch ? `refs/heads/${headMeta.branch}` : headMeta.headSha;
-    if (raw.mainRepoPath && existsSync4(raw.mainRepoPath) && targetRef) {
+    if (raw.mainRepoPath && existsSync(raw.mainRepoPath) && targetRef) {
       const baseRef = await resolveDefaultBaseRef(raw.mainRepoPath, baseRefCache, signal);
       if (baseRef) {
         mergedInto = baseRef;
@@ -1620,9 +786,9 @@ async function inspectSingleWorktree(raw, baseRefCache, signal) {
     };
   }
   const dirMtime = await safeMtimeMs(raw.path);
-  const indexMtime = raw.gitdir ? await safeMtimeMs(path5.join(raw.gitdir, "index")) : null;
+  const indexMtime = raw.gitdir ? await safeMtimeMs(path2.join(raw.gitdir, "index")) : null;
   if (raw.kind === "orphan") {
-    const headMeta = await readHeadMetadata(raw.gitdir && existsSync4(raw.gitdir) ? raw.gitdir : null);
+    const headMeta = await readHeadMetadata(raw.gitdir && existsSync(raw.gitdir) ? raw.gitdir : null);
     const { safety, reasons } = classifySafety({
       kind: "orphan",
       locked: false,
@@ -1813,17 +979,17 @@ async function estimateDirectorySize(dirPath, signal) {
     }
     let entries;
     try {
-      entries = await readdir3(current, { withFileTypes: true });
+      entries = await readdir(current, { withFileTypes: true });
     } catch {
       continue;
     }
     for (const entry of entries) {
-      const fullPath = path5.join(current, entry.name);
+      const fullPath = path2.join(current, entry.name);
       if (entry.isDirectory()) {
         stack.push(fullPath);
       } else {
         try {
-          const st = await lstat3(fullPath);
+          const st = await lstat(fullPath);
           total += st.size;
         } catch {}
       }
@@ -1854,10 +1020,1448 @@ async function computeSizesInBackground(records, options) {
   }, options.signal);
 }
 
+// src/branches.ts
+var GIT_ENGLISH_ENV = {
+  LC_ALL: "",
+  LC_MESSAGES: "C",
+  LANGUAGE: "C"
+};
+var FOR_EACH_REF_FORMAT = "%(refname:short)%00%(objectname)%00%(committerdate:unix)%00%(subject)%00%(upstream:short)%00%(upstream:track)%00%(HEAD)%00%(worktreepath)";
+var FOR_EACH_REF_FORMAT_COMPAT = "%(refname:short)%00%(objectname)%00%(committerdate:unix)%00%(subject)%00%(upstream:short)%00%(upstream:track)%00%(HEAD)";
+function safeRealpath(target) {
+  try {
+    return realpathSync(target);
+  } catch {
+    return path3.resolve(target);
+  }
+}
+function parseUpstreamTrack(track, hasUpstream) {
+  if (!hasUpstream) {
+    return { gone: false, ahead: null, behind: null };
+  }
+  if (/\bgone\b/i.test(track)) {
+    return { gone: true, ahead: null, behind: null };
+  }
+  const aheadMatch = /\bahead\s+(\d+)\b/i.exec(track);
+  const behindMatch = /\bbehind\s+(\d+)\b/i.exec(track);
+  return {
+    gone: false,
+    ahead: aheadMatch ? Number(aheadMatch[1]) : 0,
+    behind: behindMatch ? Number(behindMatch[1]) : 0
+  };
+}
+async function deriveDefaultBranchName(baseRef, repoPath, localBranchNames, signal) {
+  if (!baseRef)
+    return null;
+  if (baseRef === "HEAD") {
+    const headSym = await execCommand("git", ["-C", repoPath, "symbolic-ref", "--short", "-q", "HEAD"], { signal, timeoutMs: 5000, env: GIT_ENGLISH_ENV });
+    if (headSym.exitCode === 0 && headSym.stdout.trim()) {
+      return headSym.stdout.trim();
+    }
+    return null;
+  }
+  if (localBranchNames.has(baseRef)) {
+    return baseRef;
+  }
+  if (baseRef.includes("/")) {
+    const remoteCheck = await execCommand("git", ["-C", repoPath, "rev-parse", "--verify", "--quiet", `refs/remotes/${baseRef}`], { signal, timeoutMs: 5000, env: GIT_ENGLISH_ENV });
+    if (remoteCheck.exitCode === 0) {
+      const slashIdx = baseRef.indexOf("/");
+      const stripped = baseRef.slice(slashIdx + 1);
+      return stripped || null;
+    }
+  }
+  return null;
+}
+function classifyBranchSafety(input) {
+  if (input.checkedOutPath !== null) {
+    return {
+      kind: "checked-out",
+      safety: "danger",
+      reasons: [input.isCurrent ? "checked out in main repo" : "checked out in worktree"]
+    };
+  }
+  const reasons = [];
+  if (input.isProtectedName) {
+    reasons.push("protected branch name");
+  }
+  let kind;
+  let safety;
+  if (input.merged === true) {
+    kind = "merged";
+    const baseLabel = input.mergedInto ?? "default branch";
+    if (input.upstream && !input.upstreamGone && input.upstreamAhead !== null && input.upstreamAhead > 0) {
+      safety = "caution";
+      reasons.push(`merged into ${baseLabel}, ${input.upstreamAhead} ahead of upstream`);
+    } else {
+      safety = "safe";
+      reasons.push(input.upstreamGone ? `merged into ${baseLabel}, upstream gone` : `merged into ${baseLabel}`);
+    }
+  } else if (input.upstreamGone) {
+    kind = "gone";
+    safety = "caution";
+    reasons.push(input.merged === false && input.mergedInto ? `upstream gone (unmerged in ${input.mergedInto})` : "upstream gone (squash-merged?)");
+  } else if (input.merged === false) {
+    kind = "unmerged";
+    if (input.upstream && !input.upstreamGone && (input.upstreamAhead === null || input.upstreamAhead === 0)) {
+      safety = "caution";
+      reasons.push(`unmerged (synced with ${input.upstream})`);
+    } else {
+      safety = "danger";
+      if (input.upstream && input.upstreamAhead !== null && input.upstreamAhead > 0) {
+        reasons.push(`unmerged (${input.upstreamAhead} unpushed)`);
+      } else if (input.aheadCount !== null && input.aheadCount > 0) {
+        reasons.push(`unmerged (${input.aheadCount} local commit${input.aheadCount === 1 ? "" : "s"})`);
+      } else {
+        reasons.push("unmerged local commits");
+      }
+    }
+  } else {
+    kind = "unmerged";
+    if (input.upstream && !input.upstreamGone && (input.upstreamAhead === null || input.upstreamAhead === 0)) {
+      safety = "caution";
+      reasons.push(`merge status unknown (synced with ${input.upstream})`);
+    } else {
+      safety = "danger";
+      reasons.push("merge status unknown (unpushed)");
+    }
+  }
+  if (input.isProtectedName) {
+    safety = "danger";
+  }
+  return { kind, safety, reasons };
+}
+async function listMergedBranches(repoPath, targetRef, signal) {
+  const res = await execCommand("git", ["-C", repoPath, "branch", "--merged", targetRef, "--format=%(refname:short)"], { signal, timeoutMs: 8000, env: GIT_ENGLISH_ENV });
+  const set = new Set;
+  if (res.exitCode !== 0)
+    return set;
+  for (const line of res.stdout.split(/\r?\n/)) {
+    const name = line.trim();
+    if (name)
+      set.add(name);
+  }
+  return set;
+}
+async function inspectRepoBranches(repo, baseRefCache, signal) {
+  let refRes = await execCommand("git", ["-C", repo.path, "for-each-ref", `--format=${FOR_EACH_REF_FORMAT}`, "refs/heads"], { signal, timeoutMs: 1e4, env: GIT_ENGLISH_ENV });
+  if (refRes.exitCode !== 0 && !refRes.aborted) {
+    refRes = await execCommand("git", ["-C", repo.path, "for-each-ref", `--format=${FOR_EACH_REF_FORMAT_COMPAT}`, "refs/heads"], { signal, timeoutMs: 1e4, env: GIT_ENGLISH_ENV });
+  }
+  if (refRes.exitCode !== 0 || !refRes.stdout.trim()) {
+    return [];
+  }
+  const rows = [];
+  const localBranchNames = new Set;
+  for (const line of refRes.stdout.split(/\r?\n/)) {
+    if (!line)
+      continue;
+    const fields = line.split("\x00");
+    const name = fields[0]?.trim();
+    if (!name)
+      continue;
+    localBranchNames.add(name);
+    rows.push({
+      name,
+      fullSha: fields[1]?.trim() ?? "",
+      committerUnix: fields[2]?.trim() ?? "",
+      subject: fields[3]?.trim() ?? "",
+      upstream: fields[4]?.trim() || null,
+      track: fields[5]?.trim() ?? "",
+      isCurrent: fields[6]?.trim() === "*",
+      rawWtPath: fields[7]?.trim() ?? ""
+    });
+  }
+  if (rows.length === 0)
+    return [];
+  const baseRef = await resolveDefaultBaseRef(repo.path, baseRefCache, signal);
+  const defaultBranchName = await deriveDefaultBranchName(baseRef, repo.path, localBranchNames, signal);
+  const mergedIntoBase = baseRef ? await listMergedBranches(repo.path, baseRef, signal) : new Set;
+  const mergedIntoLocalDefault = baseRef && defaultBranchName && baseRef !== defaultBranchName && localBranchNames.has(defaultBranchName) ? await listMergedBranches(repo.path, `refs/heads/${defaultBranchName}`, signal) : new Set;
+  const sourceHint = detectSourceHint(repo.path);
+  const records = [];
+  for (const row of rows) {
+    if (signal?.aborted)
+      break;
+    if (defaultBranchName && row.name === defaultBranchName) {
+      continue;
+    }
+    const headSha = row.fullSha ? row.fullSha.slice(0, 7) : null;
+    const lastCommitTimeMs = /^\d+$/.test(row.committerUnix) ? Number(row.committerUnix) * 1000 : null;
+    const lastCommitSubject = row.subject || null;
+    const track = parseUpstreamTrack(row.track, Boolean(row.upstream));
+    let checkedOutPath = null;
+    if (row.rawWtPath) {
+      checkedOutPath = existsSync2(row.rawWtPath) ? safeRealpath(row.rawWtPath) : path3.resolve(row.rawWtPath);
+    } else if (row.isCurrent) {
+      checkedOutPath = repo.path;
+    }
+    let merged = null;
+    let mergedInto = null;
+    if (baseRef) {
+      if (mergedIntoBase.has(row.name)) {
+        merged = true;
+        mergedInto = baseRef;
+      } else if (defaultBranchName && mergedIntoLocalDefault.has(row.name)) {
+        merged = true;
+        mergedInto = defaultBranchName;
+      } else {
+        merged = false;
+        mergedInto = baseRef;
+      }
+    }
+    let aheadCount = null;
+    let behindCount = null;
+    if (merged === false && baseRef) {
+      const revListRes = await execCommand("git", ["-C", repo.path, "rev-list", "--left-right", "--count", `${baseRef}...refs/heads/${row.name}`], { signal, timeoutMs: 5000, env: GIT_ENGLISH_ENV });
+      if (revListRes.exitCode === 0) {
+        const parts = revListRes.stdout.trim().split(/\s+/);
+        if (parts.length === 2) {
+          const behind = Number(parts[0]);
+          const ahead = Number(parts[1]);
+          if (Number.isFinite(behind) && Number.isFinite(ahead)) {
+            behindCount = behind;
+            aheadCount = ahead;
+          }
+        }
+      }
+    }
+    const isProtectedName = row.name === "main" || row.name === "master";
+    const { kind, safety, reasons } = classifyBranchSafety({
+      name: row.name,
+      isCurrent: row.isCurrent,
+      checkedOutPath,
+      isProtectedName,
+      upstream: row.upstream,
+      upstreamGone: track.gone,
+      upstreamAhead: track.ahead,
+      merged,
+      mergedInto,
+      aheadCount
+    });
+    records.push({
+      id: `branch:${repo.path}::${row.name}`,
+      kind,
+      name: row.name,
+      repoPath: repo.path,
+      repoName: repo.name,
+      headSha,
+      isCurrent: row.isCurrent,
+      checkedOutPath,
+      isProtectedName,
+      upstream: row.upstream,
+      upstreamGone: track.gone,
+      upstreamAhead: track.ahead,
+      upstreamBehind: track.behind,
+      merged,
+      mergedInto,
+      aheadCount,
+      behindCount,
+      lastCommitSubject,
+      lastCommitTimeMs,
+      lastActiveMs: lastCommitTimeMs,
+      safety,
+      safetyReasons: reasons,
+      sourceHint
+    });
+  }
+  return records;
+}
+async function inspectBranches(repos, options) {
+  const baseRefCache = new Map;
+  let completed = 0;
+  const perRepo = await mapWithConcurrency(repos, options.concurrency, async (repo) => {
+    const branches = await inspectRepoBranches(repo, baseRefCache, options.signal);
+    completed++;
+    options.onProgress?.({
+      phase: "inspecting",
+      completed,
+      total: repos.length,
+      currentPath: repo.path
+    });
+    return branches;
+  }, options.signal);
+  return perRepo.flat();
+}
+function filterBranches(records, options) {
+  const mode = options.mode ?? "all";
+  const query = options.query?.trim().toLowerCase() ?? "";
+  const olderThanMs = options.olderThanMs ?? null;
+  const nowMs = options.nowMs ?? Date.now();
+  return records.filter((r) => {
+    if (mode === "safe" && r.safety !== "safe")
+      return false;
+    if (mode === "caution" && r.safety !== "caution")
+      return false;
+    if (mode === "danger" && r.safety !== "danger")
+      return false;
+    if (mode === "merged" && r.merged !== true)
+      return false;
+    if (mode === "gone" && !r.upstreamGone)
+      return false;
+    if (mode === "unmerged" && r.merged !== false)
+      return false;
+    if (mode === "checked-out" && r.checkedOutPath === null)
+      return false;
+    if (olderThanMs !== null && olderThanMs > 0) {
+      if (r.lastActiveMs === null)
+        return false;
+      if (nowMs - r.lastActiveMs < olderThanMs)
+        return false;
+    }
+    if (query.length > 0) {
+      const haystack = [
+        r.name,
+        r.repoName,
+        r.repoPath,
+        r.upstream ?? "",
+        r.lastCommitSubject ?? "",
+        r.kind,
+        r.safety,
+        r.checkedOutPath ?? "",
+        r.sourceHint ?? ""
+      ].join(" ").toLowerCase();
+      if (!haystack.includes(query))
+        return false;
+    }
+    return true;
+  });
+}
+var SAFETY_ORDER2 = {
+  safe: 0,
+  caution: 1,
+  danger: 2
+};
+function sortBranches(records, field) {
+  const copy = [...records];
+  copy.sort((a, b) => {
+    switch (field) {
+      case "safety": {
+        const diff = SAFETY_ORDER2[a.safety] - SAFETY_ORDER2[b.safety];
+        if (diff !== 0)
+          return diff;
+        const ageDiff = (a.lastActiveMs ?? Number.MAX_SAFE_INTEGER) - (b.lastActiveMs ?? Number.MAX_SAFE_INTEGER);
+        if (ageDiff !== 0)
+          return ageDiff;
+        const repoCmp = a.repoName.localeCompare(b.repoName);
+        if (repoCmp !== 0)
+          return repoCmp;
+        return a.name.localeCompare(b.name);
+      }
+      case "age": {
+        const ageDiff = (a.lastActiveMs ?? Number.MAX_SAFE_INTEGER) - (b.lastActiveMs ?? Number.MAX_SAFE_INTEGER);
+        if (ageDiff !== 0)
+          return ageDiff;
+        const repoCmp = a.repoName.localeCompare(b.repoName);
+        if (repoCmp !== 0)
+          return repoCmp;
+        return a.name.localeCompare(b.name);
+      }
+      case "repo": {
+        const repoCmp = a.repoName.localeCompare(b.repoName);
+        if (repoCmp !== 0)
+          return repoCmp;
+        return a.name.localeCompare(b.name);
+      }
+      case "name":
+      default: {
+        const nameCmp = a.name.localeCompare(b.name);
+        if (nameCmp !== 0)
+          return nameCmp;
+        return a.repoName.localeCompare(b.repoName);
+      }
+    }
+  });
+  return copy;
+}
+async function cleanBranches(targets, options) {
+  const results = [];
+  for (let i = 0;i < targets.length; i++) {
+    if (options.signal?.aborted)
+      break;
+    const record = targets[i];
+    options.onProgress?.({ type: "start", index: i + 1, total: targets.length, record });
+    let result;
+    if (record.checkedOutPath !== null) {
+      result = {
+        record,
+        status: "skipped",
+        method: "checked-out",
+        message: `Skipped (checked out at ${shortenHome(record.checkedOutPath)})`
+      };
+    } else if (record.safety === "danger" && !options.force) {
+      result = {
+        record,
+        status: "skipped",
+        method: "protected",
+        message: `Skipped (${record.safetyReasons.join("; ")}) — pass --force to delete`
+      };
+    } else if (options.dryRun) {
+      result = {
+        record,
+        status: "dry-run",
+        method: record.merged === true ? "git branch -d" : "git branch -D"
+      };
+    } else if (record.merged === true) {
+      const delRes = await execCommand("git", ["-C", record.repoPath, "branch", "-d", record.name], {
+        signal: options.signal,
+        lowPriority: true,
+        timeoutMs: 1e4,
+        env: GIT_ENGLISH_ENV
+      });
+      if (delRes.exitCode === 0) {
+        result = {
+          record,
+          status: "deleted",
+          method: "git branch -d"
+        };
+      } else if (record.mergedInto) {
+        const ancestorRes = await execCommand("git", [
+          "-C",
+          record.repoPath,
+          "merge-base",
+          "--is-ancestor",
+          `refs/heads/${record.name}`,
+          record.mergedInto
+        ], {
+          signal: options.signal,
+          lowPriority: true,
+          timeoutMs: 5000,
+          env: GIT_ENGLISH_ENV
+        });
+        if (ancestorRes.exitCode === 0) {
+          const delForceRes = await execCommand("git", ["-C", record.repoPath, "branch", "-D", record.name], {
+            signal: options.signal,
+            lowPriority: true,
+            timeoutMs: 1e4,
+            env: GIT_ENGLISH_ENV
+          });
+          if (delForceRes.exitCode === 0) {
+            result = {
+              record,
+              status: "deleted",
+              method: "git branch -D"
+            };
+          } else {
+            result = {
+              record,
+              status: "failed",
+              method: "error",
+              message: delForceRes.stderr.trim() || "git branch -D failed"
+            };
+          }
+        } else {
+          result = {
+            record,
+            status: "failed",
+            method: "error",
+            message: delRes.stderr.trim() || "git branch -d failed"
+          };
+        }
+      } else {
+        result = {
+          record,
+          status: "failed",
+          method: "error",
+          message: delRes.stderr.trim() || "git branch -d failed"
+        };
+      }
+    } else {
+      const delForceRes = await execCommand("git", ["-C", record.repoPath, "branch", "-D", record.name], {
+        signal: options.signal,
+        lowPriority: true,
+        timeoutMs: 1e4,
+        env: GIT_ENGLISH_ENV
+      });
+      if (delForceRes.exitCode === 0) {
+        result = {
+          record,
+          status: "deleted",
+          method: "git branch -D"
+        };
+      } else {
+        result = {
+          record,
+          status: "failed",
+          method: "error",
+          message: delForceRes.stderr.trim() || "git branch -D failed"
+        };
+      }
+    }
+    results.push(result);
+    options.onProgress?.({ type: "finish", index: i + 1, total: targets.length, result });
+    if (options.pauseBetweenMs > 0 && i < targets.length - 1) {
+      await yieldToEventLoop(options.pauseBetweenMs);
+    }
+  }
+  let deletedCount = 0;
+  let skippedCount = 0;
+  let failedCount = 0;
+  for (const r of results) {
+    if (r.status === "deleted" || r.status === "dry-run") {
+      deletedCount++;
+    } else if (r.status === "skipped") {
+      skippedCount++;
+    } else if (r.status === "failed") {
+      failedCount++;
+    }
+  }
+  return {
+    results,
+    deletedCount,
+    skippedCount,
+    failedCount
+  };
+}
+
+// src/cleaner.ts
+import { existsSync as existsSync4 } from "node:fs";
+import { lstat as lstat2, mkdir, readdir as readdir2, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises";
+import path5 from "node:path";
+
+// src/config.ts
+import { existsSync as existsSync3, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import os3 from "node:os";
+import path4 from "node:path";
+var DEFAULT_EXCLUDE_DIR_NAMES = new Set([
+  "Library",
+  "Applications",
+  "Movies",
+  "Music",
+  "Pictures",
+  "Public",
+  ".Trash",
+  "Trash",
+  "$RECYCLE.BIN",
+  "System Volume Information",
+  ".Spotlight-V100",
+  ".fseventsd",
+  ".DocumentRevisions-V100",
+  ".TemporaryItems",
+  "Photos Library.photoslibrary",
+  "node_modules",
+  ".pnpm-store",
+  ".npm",
+  ".nvm",
+  ".bun",
+  ".yarn",
+  ".cache",
+  "Cache",
+  "Caches",
+  "CachedData",
+  ".venv",
+  "venv",
+  "__pycache__",
+  ".tox",
+  ".pytest_cache",
+  ".mypy_cache",
+  ".ruff_cache",
+  ".cargo",
+  ".rustup",
+  "target",
+  "dist",
+  "build",
+  ".next",
+  ".nuxt",
+  ".turbo",
+  ".parcel-cache",
+  ".gradle",
+  ".m2",
+  "Pods",
+  "DerivedData",
+  ".terraform",
+  ".vagrant",
+  "vendor",
+  ".vscode",
+  ".vscode-server",
+  ".docker",
+  ".orbstack",
+  ".lima",
+  "go"
+]);
+var DEFAULT_CONFIG = {
+  roots: [],
+  excludes: [],
+  defaultTrash: false,
+  defaultDeleteBranches: false,
+  theme: "auto",
+  scanConcurrency: 4,
+  sizeConcurrency: 2,
+  deleteConcurrency: 1,
+  maxDepth: 12
+};
+function getHomeDir() {
+  const envHome = process.env.HOME || process.env.USERPROFILE;
+  return envHome && envHome.trim().length > 0 ? envHome : os3.homedir();
+}
+function getConfigPath() {
+  const xdgConfig = process.env.XDG_CONFIG_HOME;
+  const base = xdgConfig && xdgConfig.trim().length > 0 ? xdgConfig : path4.join(getHomeDir(), ".config");
+  return path4.join(base, "wtsweep", "config.json");
+}
+function getDefaultScanRoots() {
+  const candidates = [getHomeDir(), os3.tmpdir()];
+  const unique = [];
+  const seen = new Set;
+  for (const dir of candidates) {
+    if (!dir)
+      continue;
+    const resolved = path4.resolve(dir);
+    if (!seen.has(resolved) && existsSync3(resolved)) {
+      seen.add(resolved);
+      unique.push(resolved);
+    }
+  }
+  return unique;
+}
+function loadConfig(configPath = getConfigPath()) {
+  try {
+    if (!existsSync3(configPath)) {
+      return { ...DEFAULT_CONFIG };
+    }
+    const raw = readFileSync(configPath, "utf8");
+    const parsed = JSON.parse(raw);
+    return {
+      roots: Array.isArray(parsed.roots) ? parsed.roots.filter((item) => typeof item === "string" && item.trim().length > 0) : [],
+      excludes: Array.isArray(parsed.excludes) ? parsed.excludes.filter((item) => typeof item === "string" && item.trim().length > 0) : [],
+      defaultTrash: typeof parsed.defaultTrash === "boolean" ? parsed.defaultTrash : DEFAULT_CONFIG.defaultTrash,
+      defaultDeleteBranches: typeof parsed.defaultDeleteBranches === "boolean" ? parsed.defaultDeleteBranches : DEFAULT_CONFIG.defaultDeleteBranches,
+      theme: parsed.theme === "dark" || parsed.theme === "light" || parsed.theme === "auto" ? parsed.theme : DEFAULT_CONFIG.theme,
+      scanConcurrency: clampInt(parsed.scanConcurrency, 1, 16, DEFAULT_CONFIG.scanConcurrency),
+      sizeConcurrency: clampInt(parsed.sizeConcurrency, 1, 8, DEFAULT_CONFIG.sizeConcurrency),
+      deleteConcurrency: clampInt(parsed.deleteConcurrency, 1, 4, DEFAULT_CONFIG.deleteConcurrency),
+      maxDepth: clampInt(parsed.maxDepth, 2, 32, DEFAULT_CONFIG.maxDepth)
+    };
+  } catch {
+    return { ...DEFAULT_CONFIG };
+  }
+}
+function saveConfig(config, configPath = getConfigPath()) {
+  const dir = path4.dirname(configPath);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(configPath, `${JSON.stringify(config, null, 2)}
+`, "utf8");
+}
+function resolveEffectiveRoots(cliRoots, config) {
+  const raw = cliRoots.length > 0 ? cliRoots : config.roots.length > 0 ? [...getDefaultScanRoots(), ...config.roots] : getDefaultScanRoots();
+  const seen = new Set;
+  const resolvedList = [];
+  for (const r of raw) {
+    const expanded = expandHome(r);
+    const abs = path4.resolve(expanded);
+    if (!seen.has(abs)) {
+      seen.add(abs);
+      resolvedList.push(abs);
+    }
+  }
+  return resolvedList;
+}
+function expandHome(inputPath) {
+  if (inputPath === "~")
+    return getHomeDir();
+  if (inputPath.startsWith("~/") || inputPath.startsWith("~\\")) {
+    return path4.join(getHomeDir(), inputPath.slice(2));
+  }
+  return inputPath;
+}
+function clampInt(value, min, max, fallback) {
+  if (typeof value !== "number" || !Number.isFinite(value))
+    return fallback;
+  const rounded = Math.trunc(value);
+  return Math.min(max, Math.max(min, rounded));
+}
+
+// src/cleaner.ts
+async function gentleRemoveDir(targetDir, signal) {
+  if (!existsSync4(targetDir))
+    return;
+  const stack = [{ dir: targetDir, expanded: false }];
+  let opsCount = 0;
+  while (stack.length > 0) {
+    if (signal?.aborted) {
+      throw new Error("Aborted");
+    }
+    const current = stack[stack.length - 1];
+    if (current.expanded) {
+      stack.pop();
+      try {
+        await rmdir(current.dir);
+      } catch {
+        await rm(current.dir, { recursive: true, force: true });
+      }
+      opsCount++;
+      if (opsCount % 80 === 0) {
+        await yieldToEventLoop(2);
+      }
+      continue;
+    }
+    current.expanded = true;
+    let entries;
+    try {
+      entries = await readdir2(current.dir, { withFileTypes: true });
+    } catch {
+      stack.pop();
+      continue;
+    }
+    for (const entry of entries) {
+      if (signal?.aborted)
+        throw new Error("Aborted");
+      const entryPath = path5.join(current.dir, entry.name);
+      if (entry.isDirectory()) {
+        stack.push({ dir: entryPath, expanded: false });
+      } else {
+        try {
+          await unlink(entryPath);
+        } catch {
+          try {
+            const st = await lstat2(entryPath);
+            if (st.isDirectory()) {
+              stack.push({ dir: entryPath, expanded: false });
+            }
+          } catch {}
+        }
+        opsCount++;
+        if (opsCount % 80 === 0) {
+          await yieldToEventLoop(2);
+        }
+      }
+    }
+  }
+}
+function buildUniqueTrashName(baseName) {
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const rand = Math.random().toString(36).slice(2, 7);
+  return `${baseName}-${stamp}-${rand}`;
+}
+async function moveToTrash(targetPath, trashDirOverride, signal) {
+  const baseName = path5.basename(targetPath) || "worktree";
+  const uniqueName = buildUniqueTrashName(baseName);
+  if (trashDirOverride) {
+    await mkdir(trashDirOverride, { recursive: true });
+    const destination = path5.join(trashDirOverride, uniqueName);
+    try {
+      await rename(targetPath, destination);
+      return { destination, method: "rename->Trash" };
+    } catch (err) {
+      const code = err.code;
+      if (code === "EXDEV") {
+        const res = await execCommand("mv", [targetPath, destination], {
+          signal,
+          lowPriority: true,
+          timeoutMs: 120000
+        });
+        if (res.exitCode !== 0) {
+          throw new Error(res.stderr.trim() || "Failed to move worktree to Trash");
+        }
+        return { destination, method: "mv->Trash" };
+      }
+      throw err;
+    }
+  }
+  if (process.platform === "darwin") {
+    const trashDir = path5.join(getHomeDir(), ".Trash");
+    const destination = path5.join(trashDir, uniqueName);
+    try {
+      await mkdir(trashDir, { recursive: true });
+      await rename(targetPath, destination);
+      return { destination, method: "rename->Trash" };
+    } catch (err) {
+      const code = err.code;
+      if (code === "EPERM" || code === "EACCES") {
+        const escaped = targetPath.replace(/\\/g, "\\\\").replace(/"/g, "\\\"");
+        const osa = await execCommand("osascript", ["-e", `tell application "Finder" to delete POSIX file "${escaped}"`], { signal, lowPriority: true, timeoutMs: 30000 });
+        if (osa.exitCode === 0) {
+          return { destination: `~/.Trash/${baseName}`, method: "finder->Trash" };
+        }
+        throw new Error(osa.stderr.trim() || "Permission denied moving worktree to ~/.Trash");
+      }
+      if (code === "EXDEV") {
+        const res = await execCommand("mv", [targetPath, destination], {
+          signal,
+          lowPriority: true,
+          timeoutMs: 120000
+        });
+        if (res.exitCode !== 0) {
+          throw new Error(res.stderr.trim() || "Failed to move worktree to Trash");
+        }
+        return { destination, method: "mv->Trash" };
+      }
+      throw err;
+    }
+  }
+  if (process.platform === "linux") {
+    const xdgData = process.env.XDG_DATA_HOME && process.env.XDG_DATA_HOME.trim().length > 0 ? process.env.XDG_DATA_HOME : path5.join(getHomeDir(), ".local", "share");
+    const trashFilesDir = path5.join(xdgData, "Trash", "files");
+    const trashInfoDir = path5.join(xdgData, "Trash", "info");
+    await mkdir(trashFilesDir, { recursive: true });
+    await mkdir(trashInfoDir, { recursive: true });
+    const destination = path5.join(trashFilesDir, uniqueName);
+    const deletionDate = new Date().toISOString().slice(0, 19);
+    const trashInfoContent = `[Trash Info]
+Path=${encodeURI(targetPath)}
+DeletionDate=${deletionDate}
+`;
+    try {
+      await rename(targetPath, destination);
+      await writeFile(path5.join(trashInfoDir, `${uniqueName}.trashinfo`), trashInfoContent, "utf8");
+      return { destination, method: "rename->XDG-Trash" };
+    } catch (err) {
+      const code = err.code;
+      if (code === "EXDEV") {
+        const res = await execCommand("mv", [targetPath, destination], {
+          signal,
+          lowPriority: true,
+          timeoutMs: 120000
+        });
+        if (res.exitCode !== 0) {
+          throw new Error(res.stderr.trim() || "Failed to move worktree to XDG Trash");
+        }
+        await writeFile(path5.join(trashInfoDir, `${uniqueName}.trashinfo`), trashInfoContent, "utf8");
+        return { destination, method: "mv->XDG-Trash" };
+      }
+      throw err;
+    }
+  }
+  throw new Error(`--trash is not supported on platform ${process.platform}`);
+}
+async function tryDeleteMergedBranch(mainRepoPath, branch, merged, signal) {
+  if (!mainRepoPath || !branch || merged !== true)
+    return null;
+  if (branch === "main" || branch === "master" || branch === "HEAD")
+    return null;
+  const res = await execCommand("git", ["-C", mainRepoPath, "branch", "-d", branch], {
+    signal,
+    lowPriority: true,
+    timeoutMs: 1e4
+  });
+  return res.exitCode === 0 ? branch : null;
+}
+async function cleanWorktrees(targets, options) {
+  const results = [];
+  const reposToPrune = new Set;
+  const pendingBranchDeletes = [];
+  const branchesDeleted = [];
+  for (let i = 0;i < targets.length; i++) {
+    if (options.signal?.aborted)
+      break;
+    const record = targets[i];
+    options.onProgress?.({ type: "start", index: i + 1, total: targets.length, record });
+    const requiresForce = record.dirty || record.locked;
+    if (requiresForce && !options.force) {
+      const result = {
+        record,
+        status: "skipped",
+        method: "protected",
+        branchDeleted: null,
+        freedBytes: 0,
+        message: `Skipped (${record.safetyReasons.join("; ")}) — pass --force to delete`
+      };
+      results.push(result);
+      options.onProgress?.({ type: "finish", index: i + 1, total: targets.length, result });
+      continue;
+    }
+    if (options.dryRun) {
+      const plannedMethod = record.kind === "prunable" ? "git worktree prune" : options.trash ? "move to trash + prune" : record.kind === "orphan" ? "gentle rm" : "git worktree remove";
+      const result = {
+        record,
+        status: "dry-run",
+        method: plannedMethod,
+        branchDeleted: options.deleteBranches && record.merged === true && record.branch ? record.branch : null,
+        freedBytes: record.sizeBytes ?? 0
+      };
+      results.push(result);
+      options.onProgress?.({ type: "finish", index: i + 1, total: targets.length, result });
+      continue;
+    }
+    const queueBranchDeleteIfEnabled = (resultIndex) => {
+      if (options.deleteBranches && record.mainRepoPath && record.branch && record.merged === true) {
+        pendingBranchDeletes.push({
+          mainRepoPath: record.mainRepoPath,
+          branch: record.branch,
+          merged: record.merged,
+          resultIndex
+        });
+      }
+    };
+    let result;
+    try {
+      if (record.kind === "prunable") {
+        if (record.locked && record.gitdir && existsSync4(path5.join(record.gitdir, "locked"))) {
+          await unlink(path5.join(record.gitdir, "locked"));
+        }
+        if (record.mainRepoPath && existsSync4(record.mainRepoPath)) {
+          reposToPrune.add(record.mainRepoPath);
+        } else if (record.gitdir && existsSync4(record.gitdir)) {
+          await gentleRemoveDir(record.gitdir, options.signal);
+        }
+        queueBranchDeleteIfEnabled(results.length);
+        result = {
+          record,
+          status: "pruned",
+          method: "git worktree prune",
+          branchDeleted: null,
+          freedBytes: 0
+        };
+      } else if (record.kind === "orphan") {
+        if (options.trash) {
+          const moved = await moveToTrash(record.path, options.trashDir, options.signal);
+          result = {
+            record,
+            status: "trashed",
+            method: moved.method,
+            branchDeleted: null,
+            freedBytes: record.sizeBytes ?? 0,
+            message: moved.destination
+          };
+        } else {
+          await gentleRemoveDir(record.path, options.signal);
+          result = {
+            record,
+            status: "removed",
+            method: "gentle-rm",
+            branchDeleted: null,
+            freedBytes: record.sizeBytes ?? 0
+          };
+        }
+      } else if (options.trash) {
+        if (record.locked && record.mainRepoPath) {
+          await execCommand("git", ["-C", record.mainRepoPath, "worktree", "unlock", record.path], {
+            signal: options.signal,
+            lowPriority: true
+          });
+        }
+        const moved = await moveToTrash(record.path, options.trashDir, options.signal);
+        if (record.mainRepoPath) {
+          reposToPrune.add(record.mainRepoPath);
+        }
+        queueBranchDeleteIfEnabled(results.length);
+        result = {
+          record,
+          status: "trashed",
+          method: `${moved.method} + prune`,
+          branchDeleted: null,
+          freedBytes: record.sizeBytes ?? 0,
+          message: moved.destination
+        };
+      } else {
+        if (record.locked && record.mainRepoPath && options.force) {
+          await execCommand("git", ["-C", record.mainRepoPath, "worktree", "unlock", record.path], {
+            signal: options.signal,
+            lowPriority: true
+          });
+        }
+        let removedViaGit = false;
+        let lastErr = "";
+        if (record.mainRepoPath && existsSync4(record.mainRepoPath)) {
+          const args = ["-C", record.mainRepoPath, "worktree", "remove"];
+          if (options.force)
+            args.push("--force");
+          args.push(record.path);
+          const gitRes = await execCommand("git", args, {
+            signal: options.signal,
+            lowPriority: true,
+            timeoutMs: 120000
+          });
+          if (gitRes.exitCode === 0) {
+            removedViaGit = true;
+          } else {
+            lastErr = gitRes.stderr.trim();
+          }
+        }
+        if (!removedViaGit) {
+          if (options.force || !existsSync4(record.path)) {
+            await gentleRemoveDir(record.path, options.signal);
+            if (record.mainRepoPath) {
+              reposToPrune.add(record.mainRepoPath);
+            }
+          } else {
+            throw new Error(lastErr || "git worktree remove failed");
+          }
+        }
+        queueBranchDeleteIfEnabled(results.length);
+        result = {
+          record,
+          status: "removed",
+          method: removedViaGit ? "git worktree remove" : "gentle-rm + prune",
+          branchDeleted: null,
+          freedBytes: record.sizeBytes ?? 0
+        };
+      }
+    } catch (err) {
+      result = {
+        record,
+        status: "failed",
+        method: "error",
+        branchDeleted: null,
+        freedBytes: 0,
+        message: err instanceof Error ? err.message : String(err)
+      };
+    }
+    results.push(result);
+    options.onProgress?.({ type: "finish", index: i + 1, total: targets.length, result });
+    if (options.pauseBetweenMs > 0 && i < targets.length - 1) {
+      await yieldToEventLoop(options.pauseBetweenMs);
+    }
+  }
+  if (!options.dryRun && !options.signal?.aborted) {
+    for (const repoPath of reposToPrune) {
+      await execCommand("git", ["-C", repoPath, "worktree", "prune"], {
+        signal: options.signal,
+        lowPriority: true,
+        timeoutMs: 15000
+      });
+    }
+    for (const pending of pendingBranchDeletes) {
+      if (options.signal?.aborted)
+        break;
+      const deletedBranch = await tryDeleteMergedBranch(pending.mainRepoPath, pending.branch, pending.merged, options.signal);
+      if (deletedBranch) {
+        branchesDeleted.push(deletedBranch);
+        if (results[pending.resultIndex]) {
+          results[pending.resultIndex].branchDeleted = deletedBranch;
+        }
+      }
+    }
+  }
+  let removedCount = 0;
+  let skippedCount = 0;
+  let failedCount = 0;
+  let freedBytes = 0;
+  for (const r of results) {
+    if (r.status === "removed" || r.status === "trashed" || r.status === "pruned") {
+      removedCount++;
+      freedBytes += r.freedBytes;
+    } else if (r.status === "skipped") {
+      skippedCount++;
+    } else if (r.status === "failed") {
+      failedCount++;
+    } else if (r.status === "dry-run") {
+      removedCount++;
+      freedBytes += r.freedBytes;
+    }
+  }
+  return {
+    results,
+    removedCount,
+    skippedCount,
+    failedCount,
+    freedBytes,
+    branchesDeleted
+  };
+}
+
+// src/discovery.ts
+import { existsSync as existsSync5, lstatSync, readFileSync as readFileSync2, realpathSync as realpathSync2 } from "node:fs";
+import { lstat as lstat3, readdir as readdir3, readFile as readFile2 } from "node:fs/promises";
+import path6 from "node:path";
+function safeRealpath2(target) {
+  try {
+    return realpathSync2(target);
+  } catch {
+    return path6.resolve(target);
+  }
+}
+function parseGitdirFileContent(content) {
+  const firstLine = content.split(/\r?\n/, 1)[0]?.trim();
+  if (!firstLine)
+    return null;
+  const match = /^gitdir:\s*(.+)$/i.exec(firstLine);
+  return match ? match[1].trim() : null;
+}
+function isWorktreeGitdirPath(gitdirPath) {
+  const normalized = gitdirPath.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (normalized.includes("/.git/modules/") || normalized.includes("/modules/")) {
+    return false;
+  }
+  const parts = normalized.split("/");
+  return parts.length >= 2 && parts[parts.length - 2] === "worktrees";
+}
+function deriveMainRepoFromGitdir(gitdir) {
+  const commondirFile = path6.join(gitdir, "commondir");
+  if (existsSync5(commondirFile)) {
+    try {
+      const rel = readFileSync2(commondirFile, "utf8").trim();
+      const commonDir = path6.resolve(gitdir, rel);
+      if (path6.basename(commonDir) === ".git") {
+        return path6.dirname(commonDir);
+      }
+      return commonDir;
+    } catch {}
+  }
+  const normalized = gitdir.replace(/\\/g, "/").replace(/\/+$/, "");
+  const marker = "/.git/worktrees/";
+  const idx = normalized.lastIndexOf(marker);
+  if (idx !== -1) {
+    return normalized.slice(0, idx) || "/";
+  }
+  const bareMarker = "/worktrees/";
+  const bareIdx = normalized.lastIndexOf(bareMarker);
+  if (bareIdx !== -1) {
+    return normalized.slice(0, bareIdx) || "/";
+  }
+  return null;
+}
+function stripTrailingGitSuffix(gitFilePath) {
+  const normalized = gitFilePath.replace(/[/\\]+$/, "");
+  if (path6.basename(normalized) === ".git") {
+    return path6.dirname(normalized);
+  }
+  return normalized;
+}
+function isExcluded(dirPath, dirName, excludeNames, excludePaths) {
+  if (excludeNames.has(dirName))
+    return true;
+  const normalized = path6.resolve(dirPath);
+  for (const prefix of excludePaths) {
+    if (normalized === prefix || normalized.startsWith(prefix + path6.sep)) {
+      return true;
+    }
+  }
+  return false;
+}
+async function discoverWorkspace(options) {
+  const excludeNames = new Set(DEFAULT_EXCLUDE_DIR_NAMES);
+  const excludePaths = [];
+  for (const entry of options.excludes) {
+    const trimmed = entry.trim();
+    if (!trimmed)
+      continue;
+    if (trimmed.includes("/") || trimmed.includes("\\")) {
+      excludePaths.push(path6.resolve(trimmed));
+    } else {
+      excludeNames.add(trimmed);
+    }
+  }
+  const discovered = new Map;
+  const repos = new Map;
+  const visitedRealDirs = new Set;
+  const inspectedMainGitDirs = new Set;
+  const addRepo = (repoPath, gitDir, bare) => {
+    const realRepoPath = safeRealpath2(repoPath);
+    const realGitDir = safeRealpath2(gitDir);
+    if (!repos.has(realGitDir)) {
+      repos.set(realGitDir, {
+        path: realRepoPath,
+        gitDir: realGitDir,
+        name: path6.basename(realRepoPath) || realRepoPath,
+        bare
+      });
+    }
+  };
+  const addRecord = (record) => {
+    const existing = discovered.get(record.id);
+    if (!existing) {
+      discovered.set(record.id, record);
+      return;
+    }
+    if (existing.kind === "orphan" && record.kind === "linked") {
+      discovered.set(record.id, record);
+    }
+  };
+  const inspectRepoWorktreesDir = async (gitDir, mainRepoPath) => {
+    const realGitDir = safeRealpath2(gitDir);
+    if (inspectedMainGitDirs.has(realGitDir))
+      return;
+    inspectedMainGitDirs.add(realGitDir);
+    const worktreesMetaDir = path6.join(realGitDir, "worktrees");
+    if (!existsSync5(worktreesMetaDir))
+      return;
+    let entries;
+    try {
+      entries = await readdir3(worktreesMetaDir);
+    } catch {
+      return;
+    }
+    for (const wtName of entries) {
+      if (options.signal?.aborted)
+        return;
+      const metaDir = path6.join(worktreesMetaDir, wtName);
+      try {
+        const metaStat = await lstat3(metaDir);
+        if (!metaStat.isDirectory())
+          continue;
+      } catch {
+        continue;
+      }
+      const gitdirPtrFile = path6.join(metaDir, "gitdir");
+      if (!existsSync5(gitdirPtrFile))
+        continue;
+      let targetGitFileRaw = "";
+      try {
+        targetGitFileRaw = (await readFile2(gitdirPtrFile, "utf8")).trim();
+      } catch {
+        continue;
+      }
+      if (!targetGitFileRaw)
+        continue;
+      const resolvedGitFile = path6.isAbsolute(targetGitFileRaw) ? path6.resolve(targetGitFileRaw) : path6.resolve(metaDir, targetGitFileRaw);
+      const wtPath = stripTrailingGitSuffix(resolvedGitFile);
+      const canonicalWtPath = existsSync5(wtPath) ? safeRealpath2(wtPath) : wtPath;
+      const lockedFile = path6.join(metaDir, "locked");
+      let locked = false;
+      let lockReason = null;
+      if (existsSync5(lockedFile)) {
+        locked = true;
+        try {
+          lockReason = (await readFile2(lockedFile, "utf8")).trim() || null;
+        } catch {
+          lockReason = null;
+        }
+      }
+      const wtExists = existsSync5(wtPath) && existsSync5(resolvedGitFile);
+      if (wtExists) {
+        addRecord({
+          id: `path:${canonicalWtPath}`,
+          kind: "linked",
+          path: canonicalWtPath,
+          gitdir: metaDir,
+          mainRepoPath: safeRealpath2(mainRepoPath),
+          worktreeName: wtName,
+          locked,
+          lockReason,
+          prunableReason: null
+        });
+      } else {
+        addRecord({
+          id: `prunable:${realGitDir}::${wtName}`,
+          kind: "prunable",
+          path: wtPath,
+          gitdir: metaDir,
+          mainRepoPath: safeRealpath2(mainRepoPath),
+          worktreeName: wtName,
+          locked,
+          lockReason,
+          prunableReason: "worktree directory missing"
+        });
+      }
+    }
+  };
+  const inspectDotGitFile = async (wtDir, dotGitPath) => {
+    let content = "";
+    try {
+      content = await readFile2(dotGitPath, "utf8");
+    } catch {
+      return;
+    }
+    const rawGitdir = parseGitdirFileContent(content);
+    if (!rawGitdir)
+      return;
+    const resolvedGitdir = path6.isAbsolute(rawGitdir) ? path6.resolve(rawGitdir) : path6.resolve(wtDir, rawGitdir);
+    if (!isWorktreeGitdirPath(resolvedGitdir)) {
+      return;
+    }
+    const canonicalWtPath = safeRealpath2(wtDir);
+    const worktreeName = path6.basename(resolvedGitdir);
+    const mainRepoPath = deriveMainRepoFromGitdir(resolvedGitdir);
+    const gitdirExists = existsSync5(resolvedGitdir);
+    if (gitdirExists && mainRepoPath && existsSync5(mainRepoPath)) {
+      const hasDotGitDir = existsSync5(path6.join(mainRepoPath, ".git"));
+      const mainGitDir = hasDotGitDir ? path6.join(mainRepoPath, ".git") : mainRepoPath;
+      addRepo(mainRepoPath, mainGitDir, !hasDotGitDir);
+      await inspectRepoWorktreesDir(mainGitDir, mainRepoPath);
+      if (!discovered.has(`path:${canonicalWtPath}`)) {
+        const lockedFile = path6.join(resolvedGitdir, "locked");
+        let locked = false;
+        let lockReason = null;
+        if (existsSync5(lockedFile)) {
+          locked = true;
+          try {
+            lockReason = (await readFile2(lockedFile, "utf8")).trim() || null;
+          } catch {
+            lockReason = null;
+          }
+        }
+        addRecord({
+          id: `path:${canonicalWtPath}`,
+          kind: "linked",
+          path: canonicalWtPath,
+          gitdir: safeRealpath2(resolvedGitdir),
+          mainRepoPath: safeRealpath2(mainRepoPath),
+          worktreeName,
+          locked,
+          lockReason,
+          prunableReason: null
+        });
+      }
+    } else {
+      addRecord({
+        id: `path:${canonicalWtPath}`,
+        kind: "orphan",
+        path: canonicalWtPath,
+        gitdir: resolvedGitdir,
+        mainRepoPath,
+        worktreeName,
+        locked: false,
+        lockReason: null,
+        prunableReason: null
+      });
+    }
+  };
+  const queue = [];
+  for (const root of options.roots) {
+    const resolved = path6.resolve(root);
+    if (!existsSync5(resolved))
+      continue;
+    try {
+      const stat = lstatSync(resolved);
+      if (!stat.isDirectory())
+        continue;
+    } catch {
+      continue;
+    }
+    const real = safeRealpath2(resolved);
+    if (!visitedRealDirs.has(real)) {
+      visitedRealDirs.add(real);
+      queue.push({ dir: real, depth: 0 });
+    }
+  }
+  let dirsScanned = 0;
+  let activeWorkers = 0;
+  await new Promise((resolveAll) => {
+    const concurrency = Math.max(1, options.concurrency);
+    const scheduleNext = () => {
+      if (options.signal?.aborted) {
+        if (activeWorkers === 0)
+          resolveAll();
+        return;
+      }
+      while (activeWorkers < concurrency && queue.length > 0) {
+        const next = queue.pop();
+        activeWorkers++;
+        processDir(next).finally(() => {
+          activeWorkers--;
+          if (queue.length === 0 && activeWorkers === 0) {
+            resolveAll();
+          } else {
+            scheduleNext();
+          }
+        });
+      }
+      if (queue.length === 0 && activeWorkers === 0) {
+        resolveAll();
+      }
+    };
+    const processDir = async ({ dir, depth }) => {
+      if (options.signal?.aborted)
+        return;
+      dirsScanned++;
+      if (dirsScanned % 40 === 0) {
+        options.onProgress?.({
+          phase: "discovering",
+          dirsScanned,
+          foundCount: options.progressTarget === "repos" ? repos.size : discovered.size,
+          currentDir: dir
+        });
+        await yieldToEventLoop(0);
+      }
+      let entries;
+      try {
+        entries = await readdir3(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      let hasDotGit = false;
+      let isLinkedWorktreeDir = false;
+      let looksLikeBareRepo = false;
+      let hasHead = false;
+      let hasObjects = false;
+      let hasRefs = false;
+      let hasWorktreesDir = false;
+      for (const entry of entries) {
+        if (entry.name === ".git") {
+          hasDotGit = true;
+          const dotGitPath = path6.join(dir, ".git");
+          if (entry.isFile()) {
+            isLinkedWorktreeDir = true;
+            await inspectDotGitFile(dir, dotGitPath);
+          } else if (entry.isDirectory()) {
+            addRepo(dir, dotGitPath, false);
+            await inspectRepoWorktreesDir(dotGitPath, dir);
+          } else if (entry.isSymbolicLink()) {
+            try {
+              const st = lstatSync(safeRealpath2(dotGitPath));
+              if (st.isFile()) {
+                isLinkedWorktreeDir = true;
+                await inspectDotGitFile(dir, dotGitPath);
+              } else if (st.isDirectory()) {
+                addRepo(dir, dotGitPath, false);
+                await inspectRepoWorktreesDir(dotGitPath, dir);
+              }
+            } catch {}
+          }
+        } else if (entry.name === "HEAD" && entry.isFile()) {
+          hasHead = true;
+        } else if (entry.name === "objects" && entry.isDirectory()) {
+          hasObjects = true;
+        } else if (entry.name === "refs" && entry.isDirectory()) {
+          hasRefs = true;
+        } else if (entry.name === "worktrees" && entry.isDirectory()) {
+          hasWorktreesDir = true;
+        }
+      }
+      looksLikeBareRepo = !hasDotGit && hasHead && hasObjects && (hasRefs || hasWorktreesDir);
+      if (looksLikeBareRepo) {
+        addRepo(dir, dir, true);
+        if (hasWorktreesDir) {
+          await inspectRepoWorktreesDir(dir, dir);
+        }
+      }
+      if (depth >= options.maxDepth || looksLikeBareRepo) {
+        return;
+      }
+      for (const entry of entries) {
+        if (!entry.isDirectory())
+          continue;
+        if (entry.name === ".git")
+          continue;
+        if (isLinkedWorktreeDir && !entry.name.startsWith("."))
+          continue;
+        const childPath = path6.join(dir, entry.name);
+        if (isExcluded(childPath, entry.name, excludeNames, excludePaths)) {
+          continue;
+        }
+        const realChild = safeRealpath2(childPath);
+        if (visitedRealDirs.has(realChild))
+          continue;
+        visitedRealDirs.add(realChild);
+        queue.push({ dir: realChild, depth: depth + 1 });
+      }
+    };
+    scheduleNext();
+  });
+  options.onProgress?.({
+    phase: "discovering",
+    dirsScanned,
+    foundCount: options.progressTarget === "repos" ? repos.size : discovered.size,
+    currentDir: ""
+  });
+  return {
+    worktrees: Array.from(discovered.values()).sort((a, b) => a.path.localeCompare(b.path)),
+    repos: Array.from(repos.values()).sort((a, b) => a.path.localeCompare(b.path))
+  };
+}
+async function discoverWorktrees(options) {
+  return (await discoverWorkspace(options)).worktrees;
+}
+async function discoverRepositories(options) {
+  return (await discoverWorkspace({ ...options, progressTarget: "repos" })).repos;
+}
+
 // src/tui.ts
 import readline from "node:readline";
 var FILTER_ORDER = ["all", "safe", "caution", "danger", "dirty", "prunable", "orphan"];
 var SORT_ORDER = ["safety", "size", "age", "repo", "path"];
+var BRANCH_FILTER_ORDER = [
+  "all",
+  "safe",
+  "caution",
+  "danger",
+  "merged",
+  "gone",
+  "unmerged",
+  "checked-out"
+];
+var BRANCH_SORT_ORDER = ["safety", "age", "repo", "name"];
 var SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 function createListState() {
   return {
@@ -1873,9 +2477,21 @@ function createListState() {
     statusLine: "Initializing scan..."
   };
 }
-function refreshVisibleState(state) {
-  const filtered = filterRecords(state.allRecords, { mode: state.filterMode, query: state.searchQuery });
-  state.visibleRecords = sortRecords(filtered, state.sortField);
+function createBranchListState() {
+  return {
+    allRecords: [],
+    visibleRecords: [],
+    selectedIds: new Set,
+    cursor: 0,
+    scrollOffset: 0,
+    visualAnchor: null,
+    filterMode: "all",
+    sortField: "safety",
+    searchQuery: "",
+    statusLine: "Initializing branch scan..."
+  };
+}
+function clampListView(state) {
   if (state.visibleRecords.length === 0) {
     state.cursor = 0;
     state.scrollOffset = 0;
@@ -1886,6 +2502,16 @@ function refreshVisibleState(state) {
       state.visualAnchor = Math.max(0, Math.min(state.visualAnchor, state.visibleRecords.length - 1));
     }
   }
+}
+function refreshVisibleState(state) {
+  const filtered = filterRecords(state.allRecords, { mode: state.filterMode, query: state.searchQuery });
+  state.visibleRecords = sortRecords(filtered, state.sortField);
+  clampListView(state);
+}
+function refreshBranchVisibleState(state) {
+  const filtered = filterBranches(state.allRecords, { mode: state.filterMode, query: state.searchQuery });
+  state.visibleRecords = sortBranches(filtered, state.sortField);
+  clampListView(state);
 }
 function getVisualRangeBounds(anchor, cursor, length) {
   if (anchor === null || length <= 0)
@@ -1964,13 +2590,19 @@ function invertVisibleSelection(state) {
   }
   return selectedCount;
 }
+function getRepoKey(item) {
+  return item.mainRepoPath ?? item.repoPath ?? item.mainRepoName ?? item.repoName ?? "";
+}
+function getRepoDisplayName(item) {
+  return item.mainRepoName ?? item.repoName ?? "<unknown>";
+}
 function toggleRepoVisible(state) {
   const current = state.visibleRecords[state.cursor];
   if (!current)
     return null;
   state.visualAnchor = null;
-  const repoKey = current.mainRepoPath ?? current.mainRepoName;
-  const matching = state.visibleRecords.filter((rec) => (rec.mainRepoPath ?? rec.mainRepoName) === repoKey);
+  const repoKey = getRepoKey(current);
+  const matching = state.visibleRecords.filter((rec) => getRepoKey(rec) === repoKey);
   const allSelected = matching.every((rec) => state.selectedIds.has(rec.id));
   for (const rec of matching) {
     if (allSelected)
@@ -1978,7 +2610,7 @@ function toggleRepoVisible(state) {
     else
       state.selectedIds.add(rec.id);
   }
-  return { repoName: current.mainRepoName, count: matching.length, selected: !allSelected };
+  return { repoName: getRepoDisplayName(current), count: matching.length, selected: !allSelected };
 }
 function resolveCleanTargets(state) {
   const bounds = getVisualRangeBounds(state.visualAnchor, state.cursor, state.visibleRecords.length);
@@ -2017,26 +2649,55 @@ function pruneCleanedRecords(state, results) {
   refreshVisibleState(state);
   return removedIds.size;
 }
+function pruneCleanedBranches(state, results) {
+  const removedIds = new Set;
+  for (const item of results) {
+    if (item.status === "deleted") {
+      removedIds.add(item.record.id);
+    }
+  }
+  if (removedIds.size > 0) {
+    state.allRecords = state.allRecords.filter((rec) => !removedIds.has(rec.id));
+    for (const id of removedIds) {
+      state.selectedIds.delete(id);
+    }
+  }
+  state.visualAnchor = null;
+  refreshBranchVisibleState(state);
+  return removedIds.size;
+}
 async function runTui(options) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     throw new Error("Interactive TUI requires a TTY terminal. Use `wtsweep scan` or `wtsweep clean` in scripts.");
   }
   let activeTheme = await resolveTerminalTheme(options.theme);
   let UI = getTuiPalette(activeTheme);
+  let mode = options.initialMode ?? "worktrees";
   let screen = "loading";
-  const state = createListState();
+  const wtState = createListState();
+  const brState = createBranchListState();
+  let cachedWorktrees = [];
+  let cachedRepos = [];
+  let wtLoaded = false;
+  let brLoaded = false;
   let spinnerTick = 0;
   let searchDraft = "";
   let searchQueryBeforeEdit = "";
   let trashMode = options.initialTrash;
   let deleteBranches = options.initialDeleteBranches;
-  let confirmTargets = [];
+  let confirmMode = mode;
+  let confirmWorktreeTargets = [];
+  let confirmBranchTargets = [];
   let confirmFromCursor = false;
   let confirmInput = "";
   let sizingProgress = { completed: 0, total: 0, active: false };
+  let cleanMode = mode;
   let cleanProgress = { index: 0, total: 0, currentPath: "" };
   let cleanResults = [];
   let cleanSummary = null;
+  let branchCleanProgress = { index: 0, total: 0, currentBranch: "" };
+  let branchCleanResults = [];
+  let branchCleanSummary = null;
   let scanAbort = null;
   let sizeAbort = null;
   let cleanAbort = null;
@@ -2049,8 +2710,13 @@ async function runTui(options) {
     }
   }, 120);
   spinnerTimer.unref();
-  const refreshVisible = () => {
-    refreshVisibleState(state);
+  const activeState = () => mode === "worktrees" ? wtState : brState;
+  const refreshActiveVisible = () => {
+    if (mode === "worktrees") {
+      refreshVisibleState(wtState);
+    } else {
+      refreshBranchVisibleState(brState);
+    }
   };
   const requestRender = () => {
     if (closed || renderQueued)
@@ -2062,89 +2728,165 @@ async function runTui(options) {
         render();
     });
   };
+  const loadWorktrees = async (signal) => {
+    screen = "loading";
+    wtState.statusLine = `Inspecting ${cachedWorktrees.length} worktree(s)...`;
+    requestRender();
+    wtState.allRecords = await inspectWorktrees(cachedWorktrees, {
+      concurrency: options.config.scanConcurrency,
+      signal,
+      onProgress: (ev) => {
+        if (ev.phase === "inspecting") {
+          wtState.statusLine = `Inspecting git status (${ev.completed}/${ev.total}): ${truncateMiddle(shortenHome(ev.currentPath), 48)}`;
+          requestRender();
+        }
+      }
+    });
+    if (signal.aborted)
+      return;
+    wtLoaded = true;
+    refreshVisibleState(wtState);
+    screen = "list";
+    wtState.statusLine = "Scan complete";
+    requestRender();
+    if (options.computeSize && wtState.allRecords.some((r) => r.kind !== "prunable")) {
+      const sizeTargets = wtState.allRecords.filter((r) => r.kind !== "prunable");
+      sizingProgress = { completed: 0, total: sizeTargets.length, active: true };
+      requestRender();
+      computeSizesInBackground(wtState.allRecords, {
+        concurrency: options.config.sizeConcurrency,
+        signal: sizeAbort.signal,
+        onUpdate: (_rec, completed, total) => {
+          sizingProgress = { completed, total, active: completed < total };
+          if (wtState.sortField === "size" && wtState.visualAnchor === null) {
+            refreshVisibleState(wtState);
+          }
+          requestRender();
+        }
+      }).then(() => {
+        sizingProgress.active = false;
+        if (wtState.sortField === "size" && wtState.visualAnchor === null) {
+          refreshVisibleState(wtState);
+        }
+        requestRender();
+      });
+    }
+  };
+  const loadBranches = async (signal) => {
+    screen = "loading";
+    brState.statusLine = `Inspecting branches across ${cachedRepos.length} repo(s)...`;
+    requestRender();
+    brState.allRecords = await inspectBranches(cachedRepos, {
+      concurrency: options.config.scanConcurrency,
+      signal,
+      onProgress: (ev) => {
+        if (ev.phase === "inspecting") {
+          brState.statusLine = `Inspecting branches (${ev.completed}/${ev.total}): ${truncateMiddle(shortenHome(ev.currentPath), 48)}`;
+          requestRender();
+        }
+      }
+    });
+    if (signal.aborted)
+      return;
+    brLoaded = true;
+    refreshBranchVisibleState(brState);
+    screen = "list";
+    brState.statusLine = "Scan complete";
+    requestRender();
+  };
   const startScan = async () => {
     scanAbort?.abort();
     sizeAbort?.abort();
     scanAbort = new AbortController;
     sizeAbort = new AbortController;
+    const signal = scanAbort.signal;
     screen = "loading";
-    state.allRecords = [];
-    state.visibleRecords = [];
-    state.selectedIds.clear();
-    state.cursor = 0;
-    state.scrollOffset = 0;
-    state.visualAnchor = null;
-    confirmTargets = [];
+    wtState.allRecords = [];
+    wtState.visibleRecords = [];
+    wtState.selectedIds.clear();
+    wtState.cursor = 0;
+    wtState.scrollOffset = 0;
+    wtState.visualAnchor = null;
+    brState.allRecords = [];
+    brState.visibleRecords = [];
+    brState.selectedIds.clear();
+    brState.cursor = 0;
+    brState.scrollOffset = 0;
+    brState.visualAnchor = null;
+    cachedWorktrees = [];
+    cachedRepos = [];
+    wtLoaded = false;
+    brLoaded = false;
+    confirmWorktreeTargets = [];
+    confirmBranchTargets = [];
     confirmFromCursor = false;
     sizingProgress = { completed: 0, total: 0, active: false };
-    state.statusLine = "Scanning directories for git worktrees...";
+    activeState().statusLine = mode === "branches" ? "Scanning directories for git repositories..." : "Scanning directories for git worktrees...";
     requestRender();
     try {
-      const discovered = await discoverWorktrees({
+      const workspace = await discoverWorkspace({
         roots: options.roots,
         excludes: options.excludes,
         maxDepth: options.config.maxDepth,
         concurrency: options.config.scanConcurrency,
-        signal: scanAbort.signal,
+        progressTarget: mode === "branches" ? "repos" : "worktrees",
+        signal,
         onProgress: (ev) => {
           if (ev.phase === "discovering") {
-            state.statusLine = `Dirs scanned: ${ev.dirsScanned} │ Found: ${ev.foundCount} │ ${truncateMiddle(shortenHome(ev.currentDir), 48)}`;
+            activeState().statusLine = `Dirs scanned: ${ev.dirsScanned} │ Found: ${ev.foundCount} │ ${truncateMiddle(shortenHome(ev.currentDir), 48)}`;
             requestRender();
           }
         }
       });
-      if (scanAbort.signal.aborted)
+      if (signal.aborted)
         return;
-      state.statusLine = `Inspecting ${discovered.length} worktree(s)...`;
-      requestRender();
-      state.allRecords = await inspectWorktrees(discovered, {
-        concurrency: options.config.scanConcurrency,
-        signal: scanAbort.signal,
-        onProgress: (ev) => {
-          if (ev.phase === "inspecting") {
-            state.statusLine = `Inspecting git status (${ev.completed}/${ev.total}): ${truncateMiddle(shortenHome(ev.currentPath), 48)}`;
-            requestRender();
-          }
-        }
-      });
-      if (scanAbort.signal.aborted)
-        return;
-      refreshVisible();
-      screen = "list";
-      state.statusLine = `Scan complete`;
-      requestRender();
-      if (options.computeSize && state.allRecords.some((r) => r.kind !== "prunable")) {
-        const sizeTargets = state.allRecords.filter((r) => r.kind !== "prunable");
-        sizingProgress = { completed: 0, total: sizeTargets.length, active: true };
-        requestRender();
-        computeSizesInBackground(state.allRecords, {
-          concurrency: options.config.sizeConcurrency,
-          signal: sizeAbort.signal,
-          onUpdate: (_rec, completed, total) => {
-            sizingProgress = { completed, total, active: completed < total };
-            if (state.sortField === "size" && state.visualAnchor === null)
-              refreshVisible();
-            requestRender();
-          }
-        }).then(() => {
-          sizingProgress.active = false;
-          if (state.sortField === "size" && state.visualAnchor === null)
-            refreshVisible();
-          requestRender();
-        });
+      cachedWorktrees = workspace.worktrees;
+      cachedRepos = workspace.repos;
+      if (mode === "worktrees") {
+        await loadWorktrees(signal);
+      } else {
+        await loadBranches(signal);
       }
     } catch (err) {
-      if (!scanAbort.signal.aborted) {
+      if (!signal.aborted) {
         screen = "list";
-        state.statusLine = `Scan error: ${err instanceof Error ? err.message : String(err)}`;
+        activeState().statusLine = `Scan error: ${err instanceof Error ? err.message : String(err)}`;
         requestRender();
       }
     }
   };
-  const getSelectedRecords = () => state.allRecords.filter((r) => state.selectedIds.has(r.id));
-  const startClean = async (targets, forceDanger) => {
+  const switchMode = async (nextMode) => {
+    if (mode === nextMode)
+      return;
+    mode = nextMode;
+    const loaded = mode === "worktrees" ? wtLoaded : brLoaded;
+    if (loaded) {
+      requestRender();
+      return;
+    }
+    scanAbort?.abort();
+    scanAbort = new AbortController;
+    const signal = scanAbort.signal;
+    try {
+      if (mode === "worktrees") {
+        await loadWorktrees(signal);
+      } else {
+        await loadBranches(signal);
+      }
+    } catch (err) {
+      if (!signal.aborted) {
+        screen = "list";
+        activeState().statusLine = `Scan error: ${err instanceof Error ? err.message : String(err)}`;
+        requestRender();
+      }
+    }
+  };
+  const getSelectedWorktrees = () => wtState.allRecords.filter((r) => wtState.selectedIds.has(r.id));
+  const getSelectedBranches = () => brState.allRecords.filter((r) => brState.selectedIds.has(r.id));
+  const startWorktreeClean = async (targets, forceDanger) => {
     sizeAbort?.abort();
     cleanAbort = new AbortController;
+    cleanMode = "worktrees";
     screen = "cleaning";
     cleanResults = [];
     cleanSummary = null;
@@ -2163,6 +2905,38 @@ async function runTui(options) {
           cleanProgress = { index: ev.index, total: ev.total, currentPath: ev.record.path };
         } else {
           cleanResults.push(ev.result);
+        }
+        requestRender();
+      }
+    });
+    if (cleanSummary.removedCount > 0) {
+      brLoaded = false;
+    }
+    screen = "summary";
+    requestRender();
+  };
+  const startBranchClean = async (targets, forceDanger) => {
+    cleanAbort = new AbortController;
+    cleanMode = "branches";
+    screen = "cleaning";
+    branchCleanResults = [];
+    branchCleanSummary = null;
+    branchCleanProgress = { index: 0, total: targets.length, currentBranch: "" };
+    requestRender();
+    branchCleanSummary = await cleanBranches(targets, {
+      force: forceDanger,
+      dryRun: false,
+      pauseBetweenMs: 40,
+      signal: cleanAbort.signal,
+      onProgress: (ev) => {
+        if (ev.type === "start") {
+          branchCleanProgress = {
+            index: ev.index,
+            total: ev.total,
+            currentBranch: `${ev.record.repoName}: ${ev.record.name}`
+          };
+        } else {
+          branchCleanResults.push(ev.result);
         }
         requestRender();
       }
@@ -2190,41 +2964,64 @@ async function runTui(options) {
     const cols = Math.max(64, process.stdout.columns || 100);
     const rows = Math.max(18, process.stdout.rows || 30);
     const frameLines = [];
-    const selected = getSelectedRecords();
-    const selectedBytes = selected.reduce((sum, r) => sum + (r.sizeBytes ?? 0), 0);
-    const totalBytes = state.allRecords.reduce((sum, r) => sum + (r.sizeBytes ?? 0), 0);
-    const safeCount = state.allRecords.filter((r) => r.safety === "safe").length;
-    const warnCount = state.allRecords.filter((r) => r.safety === "caution").length;
-    const riskCount = state.allRecords.filter((r) => r.safety === "danger").length;
+    const currentState = activeState();
     const pushLine = (line, bgSeq) => {
       frameLines.push(fitAnsiLine(line, cols, bgSeq));
     };
-    const brand = `${UI.bold}${UI.fgAccent}wtsweep${UI.reset} ${UI.fgMuted}git worktree cleaner${UI.reset}`;
-    const modePills = [
-      `Selected ${UI.bold}${UI.fgAccent}${selected.length}${UI.reset} ${UI.fgMuted}(${formatBytes(selectedBytes)})${UI.reset}`,
-      `Trash ${trashMode ? `${UI.fgSafe}ON${UI.reset}` : `${UI.fgMuted}OFF${UI.reset}`}`,
-      `DelBranch ${deleteBranches ? `${UI.fgSafe}ON${UI.reset}` : `${UI.fgMuted}OFF${UI.reset}`}`,
-      `Filter ${UI.fgWarn}${state.filterMode}${UI.reset}`,
-      `Sort ${UI.fgWarn}${state.sortField}${UI.reset}`,
-      `Theme ${UI.fgMuted}${activeTheme}${UI.reset}`
-    ].join(` ${UI.fgRule}│${UI.reset} `);
-    pushLine(`${brand}   ${modePills}`);
-    if (screen === "loading") {
-      pushLine(`${UI.fgAccent}${SPINNER_FRAMES[spinnerTick]}${UI.reset} ${state.statusLine}`);
-    } else if (screen === "search") {
-      pushLine(`${UI.fgSearch}Search (live):${UI.reset} "${searchDraft}" ${UI.fgMuted}(${state.visibleRecords.length}/${state.allRecords.length} match · Enter apply · Esc cancel)${UI.reset}`);
-    } else if (state.searchQuery) {
-      pushLine(`${UI.fgSearch}Search:${UI.reset} "${state.searchQuery}" ${UI.fgMuted}(${state.visibleRecords.length}/${state.allRecords.length} shown · / edit · Esc clear)${UI.reset}`);
+    const wtTab = mode === "worktrees" ? `${UI.bold}${UI.fgAccent}[Worktrees]${UI.reset}` : `${UI.fgMuted}Worktrees${UI.reset}`;
+    const brTab = mode === "branches" ? `${UI.bold}${UI.fgAccent}[Branches]${UI.reset}` : `${UI.fgMuted}Branches${UI.reset}`;
+    const brand = `${UI.bold}${UI.fgAccent}wtsweep${UI.reset} ${wtTab} ${UI.fgRule}/${UI.reset} ${brTab}`;
+    if (mode === "worktrees") {
+      const selected = getSelectedWorktrees();
+      const selectedBytes = selected.reduce((sum, r) => sum + (r.sizeBytes ?? 0), 0);
+      const modePills = [
+        `Selected ${UI.bold}${UI.fgAccent}${selected.length}${UI.reset} ${UI.fgMuted}(${formatBytes(selectedBytes)})${UI.reset}`,
+        `Trash ${trashMode ? `${UI.fgSafe}ON${UI.reset}` : `${UI.fgMuted}OFF${UI.reset}`}`,
+        `DelBranch ${deleteBranches ? `${UI.fgSafe}ON${UI.reset}` : `${UI.fgMuted}OFF${UI.reset}`}`,
+        `Filter ${UI.fgWarn}${wtState.filterMode}${UI.reset}`,
+        `Sort ${UI.fgWarn}${wtState.sortField}${UI.reset}`,
+        `Theme ${UI.fgMuted}${activeTheme}${UI.reset}`
+      ].join(` ${UI.fgRule}│${UI.reset} `);
+      pushLine(`${brand}   ${modePills}`);
     } else {
-      const counts = `${state.allRecords.length} worktrees (${UI.fgSafe}${safeCount} safe${UI.reset} ${UI.fgMuted}·${UI.reset} ${UI.fgWarn}${warnCount} warn${UI.reset} ${UI.fgMuted}·${UI.reset} ${UI.fgRisk}${riskCount} risk${UI.reset})`;
+      const selected = getSelectedBranches();
+      const modePills = [
+        `Selected ${UI.bold}${UI.fgAccent}${selected.length}${UI.reset}`,
+        `Filter ${UI.fgWarn}${brState.filterMode}${UI.reset}`,
+        `Sort ${UI.fgWarn}${brState.sortField}${UI.reset}`,
+        `Theme ${UI.fgMuted}${activeTheme}${UI.reset}`
+      ].join(` ${UI.fgRule}│${UI.reset} `);
+      pushLine(`${brand}   ${modePills}`);
+    }
+    if (screen === "loading") {
+      pushLine(`${UI.fgAccent}${SPINNER_FRAMES[spinnerTick]}${UI.reset} ${currentState.statusLine}`);
+    } else if (screen === "search") {
+      pushLine(`${UI.fgSearch}Search (live):${UI.reset} "${searchDraft}" ${UI.fgMuted}(${currentState.visibleRecords.length}/${currentState.allRecords.length} match · Enter apply · Esc cancel)${UI.reset}`);
+    } else if (currentState.searchQuery) {
+      pushLine(`${UI.fgSearch}Search:${UI.reset} "${currentState.searchQuery}" ${UI.fgMuted}(${currentState.visibleRecords.length}/${currentState.allRecords.length} shown · / edit · Esc clear)${UI.reset}`);
+    } else if (mode === "worktrees") {
+      const totalBytes = wtState.allRecords.reduce((sum, r) => sum + (r.sizeBytes ?? 0), 0);
+      const safeCount = wtState.allRecords.filter((r) => r.safety === "safe").length;
+      const warnCount = wtState.allRecords.filter((r) => r.safety === "caution").length;
+      const riskCount = wtState.allRecords.filter((r) => r.safety === "danger").length;
+      const counts = `${wtState.allRecords.length} worktrees (${UI.fgSafe}${safeCount} safe${UI.reset} ${UI.fgMuted}·${UI.reset} ${UI.fgWarn}${warnCount} warn${UI.reset} ${UI.fgMuted}·${UI.reset} ${UI.fgRisk}${riskCount} risk${UI.reset})`;
       const sizePart = !options.computeSize ? `${UI.fgMuted}sizing skipped (--no-size)${UI.reset}` : sizingProgress.active ? `${UI.fgAccent}${SPINNER_FRAMES[spinnerTick]}${UI.reset} ${UI.fgMuted}sizing ${sizingProgress.completed}/${sizingProgress.total}${UI.reset}` : `${UI.fgMuted}disk ${formatBytes(totalBytes)}${UI.reset}`;
-      const msgPart = state.statusLine && state.statusLine !== "Scan complete" ? ` ${UI.fgRule}│${UI.reset} ${UI.fgAccent}${state.statusLine}${UI.reset}` : "";
+      const msgPart = wtState.statusLine && wtState.statusLine !== "Scan complete" ? ` ${UI.fgRule}│${UI.reset} ${UI.fgAccent}${wtState.statusLine}${UI.reset}` : "";
       pushLine(`${counts} ${UI.fgRule}│${UI.reset} ${sizePart}${msgPart}`);
+    } else {
+      const safeCount = brState.allRecords.filter((r) => r.safety === "safe").length;
+      const warnCount = brState.allRecords.filter((r) => r.safety === "caution").length;
+      const riskCount = brState.allRecords.filter((r) => r.safety === "danger").length;
+      const repoCount = new Set(brState.allRecords.map((r) => r.repoPath)).size;
+      const counts = `${brState.allRecords.length} branches (${UI.fgSafe}${safeCount} safe${UI.reset} ${UI.fgMuted}·${UI.reset} ${UI.fgWarn}${warnCount} warn${UI.reset} ${UI.fgMuted}·${UI.reset} ${UI.fgRisk}${riskCount} risk${UI.reset})`;
+      const repoPart = `${UI.fgMuted}${repoCount} repo(s)${UI.reset}`;
+      const msgPart = brState.statusLine && brState.statusLine !== "Scan complete" ? ` ${UI.fgRule}│${UI.reset} ${UI.fgAccent}${brState.statusLine}${UI.reset}` : "";
+      pushLine(`${counts} ${UI.fgRule}│${UI.reset} ${repoPart}${msgPart}`);
     }
     pushLine(`${UI.fgRule}${"─".repeat(cols)}${UI.reset}`);
     if (screen === "loading") {
       pushLine("");
-      pushLine(`  ${UI.fgAccent}${SPINNER_FRAMES[spinnerTick]} Discovering worktrees gently (nice -n 15)...${UI.reset}`);
+      pushLine(`  ${UI.fgAccent}${SPINNER_FRAMES[spinnerTick]} ${mode === "branches" ? "Discovering repositories & branches" : "Discovering worktrees"} gently (nice -n 15)...${UI.reset}`);
       pushLine(`  ${UI.fgMuted}Roots: ${options.roots.map(shortenHome).join(", ")}${UI.reset}`);
       pushLine("");
       pushLine(`  ${UI.fgMuted}Press q or Ctrl+C to cancel${UI.reset}`);
@@ -2251,9 +3048,10 @@ async function runTui(options) {
       pushLine(`    ${UI.bold}A${UI.reset}                   Clear all selections`);
       pushLine("");
       pushLine(`  ${UI.bold}${UI.fgAccent}Cleanup & View${UI.reset}`);
+      pushLine(`    ${UI.bold}Tab / 1 / 2${UI.reset}         Switch between Worktrees and Branches`);
       pushLine(`    ${UI.bold}d / ↵ / Del${UI.reset}         Clean selected items, visual range, or current row`);
       pushLine(`    ${UI.bold}/  f  s${UI.reset}             Live search · Cycle filter · Cycle sort`);
-      pushLine(`    ${UI.bold}t  b  c  r${UI.reset}          Toggle Trash · DelBranch · Theme · Rescan`);
+      pushLine(`    ${UI.bold}t  b  c  r${UI.reset}          Toggle Trash · DelBranch (worktrees) · Theme · Rescan`);
       while (frameLines.length < rows - 2)
         pushLine("");
       pushLine(`${UI.fgRule}${"─".repeat(cols)}${UI.reset}`);
@@ -2263,22 +3061,39 @@ async function runTui(options) {
     }
     if (screen === "cleaning" || screen === "summary") {
       pushLine("");
-      if (screen === "cleaning") {
-        pushLine(`  ${UI.fgAccent}${SPINNER_FRAMES[spinnerTick]} Cleaning sequentially (${cleanProgress.index}/${cleanProgress.total})${UI.reset}`);
-        pushLine(`  ${UI.fgMuted}${truncateMiddle(shortenHome(cleanProgress.currentPath), cols - 4)}${UI.reset}`);
-      } else if (cleanSummary) {
-        pushLine(`  ${UI.fgSafe}✓ Done${UI.reset}  Removed/Pruned: ${UI.bold}${cleanSummary.removedCount}${UI.reset}  │  Skipped: ${cleanSummary.skippedCount}  │  Failed: ${cleanSummary.failedCount}  │  Freed: ${UI.bold}${formatBytes(cleanSummary.freedBytes)}${UI.reset}`);
-        if (cleanSummary.branchesDeleted.length > 0) {
-          pushLine(`  ${UI.fgMuted}Deleted merged branches: ${cleanSummary.branchesDeleted.join(", ")}${UI.reset}`);
+      if (cleanMode === "worktrees") {
+        if (screen === "cleaning") {
+          pushLine(`  ${UI.fgAccent}${SPINNER_FRAMES[spinnerTick]} Cleaning sequentially (${cleanProgress.index}/${cleanProgress.total})${UI.reset}`);
+          pushLine(`  ${UI.fgMuted}${truncateMiddle(shortenHome(cleanProgress.currentPath), cols - 4)}${UI.reset}`);
+        } else if (cleanSummary) {
+          pushLine(`  ${UI.fgSafe}✓ Done${UI.reset}  Removed/Pruned: ${UI.bold}${cleanSummary.removedCount}${UI.reset}  │  Skipped: ${cleanSummary.skippedCount}  │  Failed: ${cleanSummary.failedCount}  │  Freed: ${UI.bold}${formatBytes(cleanSummary.freedBytes)}${UI.reset}`);
+          if (cleanSummary.branchesDeleted.length > 0) {
+            pushLine(`  ${UI.fgMuted}Deleted merged branches: ${cleanSummary.branchesDeleted.join(", ")}${UI.reset}`);
+          }
         }
-      }
-      pushLine("");
-      const maxLogRows = Math.max(4, rows - frameLines.length - 3);
-      const recent = cleanResults.slice(-maxLogRows);
-      for (const item of recent) {
-        const icon = item.status === "failed" ? `${UI.fgRisk}✕${UI.reset}` : item.status === "skipped" ? `${UI.fgWarn}↷${UI.reset}` : `${UI.fgSafe}✓${UI.reset}`;
-        const detail = item.message ? ` ${UI.fgMuted}(${truncate(item.message, 32)})${UI.reset}` : "";
-        pushLine(`  ${icon} ${padRight(item.status, 8)} ${truncateMiddle(shortenHome(item.record.path), Math.max(20, cols - 48))}${detail}`);
+        pushLine("");
+        const maxLogRows = Math.max(4, rows - frameLines.length - 3);
+        const recent = cleanResults.slice(-maxLogRows);
+        for (const item of recent) {
+          const icon = item.status === "failed" ? `${UI.fgRisk}✕${UI.reset}` : item.status === "skipped" ? `${UI.fgWarn}↷${UI.reset}` : `${UI.fgSafe}✓${UI.reset}`;
+          const detail = item.message ? ` ${UI.fgMuted}(${truncate(item.message, 32)})${UI.reset}` : "";
+          pushLine(`  ${icon} ${padRight(item.status, 8)} ${truncateMiddle(shortenHome(item.record.path), Math.max(20, cols - 48))}${detail}`);
+        }
+      } else {
+        if (screen === "cleaning") {
+          pushLine(`  ${UI.fgAccent}${SPINNER_FRAMES[spinnerTick]} Deleting branches sequentially (${branchCleanProgress.index}/${branchCleanProgress.total})${UI.reset}`);
+          pushLine(`  ${UI.fgMuted}${truncate(branchCleanProgress.currentBranch, cols - 4)}${UI.reset}`);
+        } else if (branchCleanSummary) {
+          pushLine(`  ${UI.fgSafe}✓ Done${UI.reset}  Deleted: ${UI.bold}${branchCleanSummary.deletedCount}${UI.reset}  │  Skipped: ${branchCleanSummary.skippedCount}  │  Failed: ${branchCleanSummary.failedCount}`);
+        }
+        pushLine("");
+        const maxLogRows = Math.max(4, rows - frameLines.length - 3);
+        const recent = branchCleanResults.slice(-maxLogRows);
+        for (const item of recent) {
+          const icon = item.status === "failed" ? `${UI.fgRisk}✕${UI.reset}` : item.status === "skipped" ? `${UI.fgWarn}↷${UI.reset}` : `${UI.fgSafe}✓${UI.reset}`;
+          const detail = item.message ? ` ${UI.fgMuted}(${truncate(item.message, 36)})${UI.reset}` : ` ${UI.fgMuted}(${item.method})${UI.reset}`;
+          pushLine(`  ${icon} ${padRight(item.status, 8)} ${truncate(`${item.record.repoName}: ${item.record.name}`, Math.max(20, cols - 52))}${detail}`);
+        }
       }
       if (screen === "summary") {
         while (frameLines.length < rows - 2)
@@ -2290,31 +3105,60 @@ async function runTui(options) {
       return;
     }
     if (screen === "confirm") {
-      const targetBytes = confirmTargets.reduce((sum, r) => sum + (r.sizeBytes ?? 0), 0);
-      const dangerItems = confirmTargets.filter((r) => r.dirty || r.locked);
       const sourceNote = confirmFromCursor ? ` ${UI.fgMuted}(current row)${UI.reset}` : "";
-      pushLine("");
-      pushLine(`  ${UI.bold}${UI.fgStrong}Confirm Cleanup${UI.reset}`);
-      pushLine(`  Targets: ${UI.bold}${confirmTargets.length}${UI.reset} worktree(s)${sourceNote}  │  Estimated space: ${UI.bold}${formatBytes(targetBytes)}${UI.reset}`);
-      pushLine(`  Action:  ${trashMode ? `${UI.fgSafe}Move to OS Trash + prune${UI.reset}` : `${UI.fgRisk}Permanent Delete${UI.reset}`}${deleteBranches ? ` ${UI.fgMuted}+ delete merged branches${UI.reset}` : ""}`);
-      pushLine("");
-      const maxPreviewItems = Math.max(3, rows - 13);
-      for (const item of confirmTargets.slice(0, maxPreviewItems)) {
-        const tag = item.safety === "danger" ? `${UI.fgRisk}▲ risk${UI.reset}` : item.safety === "caution" ? `${UI.fgWarn}◐ warn${UI.reset}` : `${UI.fgSafe}● safe${UI.reset}`;
-        pushLine(`    ${tag}  ${truncateMiddle(shortenHome(item.path), Math.max(20, cols - 42))} ${UI.fgMuted}(${item.safetyReasons.join(", ")})${UI.reset}`);
-      }
-      if (confirmTargets.length > maxPreviewItems) {
-        pushLine(`    ${UI.fgMuted}… and ${confirmTargets.length - maxPreviewItems} more${UI.reset}`);
-      }
-      while (frameLines.length < rows - 4)
+      if (confirmMode === "worktrees") {
+        const targetBytes = confirmWorktreeTargets.reduce((sum, r) => sum + (r.sizeBytes ?? 0), 0);
+        const dangerItems = confirmWorktreeTargets.filter((r) => r.dirty || r.locked);
         pushLine("");
-      pushLine(`${UI.fgRule}${"─".repeat(cols)}${UI.reset}`);
-      if (dangerItems.length > 0) {
-        pushLine(`  ${UI.fgRisk}${UI.bold}WARNING:${UI.reset} ${dangerItems.length} item(s) have uncommitted changes or are locked.`);
-        pushLine(`  Type ${UI.bold}FORCE${UI.reset} + Enter to proceed, or Esc to cancel: ${confirmInput}_`);
+        pushLine(`  ${UI.bold}${UI.fgStrong}Confirm Cleanup${UI.reset}`);
+        pushLine(`  Targets: ${UI.bold}${confirmWorktreeTargets.length}${UI.reset} worktree(s)${sourceNote}  │  Estimated space: ${UI.bold}${formatBytes(targetBytes)}${UI.reset}`);
+        pushLine(`  Action:  ${trashMode ? `${UI.fgSafe}Move to OS Trash + prune${UI.reset}` : `${UI.fgRisk}Permanent Delete${UI.reset}`}${deleteBranches ? ` ${UI.fgMuted}+ delete merged branches${UI.reset}` : ""}`);
+        pushLine("");
+        const maxPreviewItems = Math.max(3, rows - 13);
+        for (const item of confirmWorktreeTargets.slice(0, maxPreviewItems)) {
+          const tag = item.safety === "danger" ? `${UI.fgRisk}▲ risk${UI.reset}` : item.safety === "caution" ? `${UI.fgWarn}◐ warn${UI.reset}` : `${UI.fgSafe}● safe${UI.reset}`;
+          pushLine(`    ${tag}  ${truncateMiddle(shortenHome(item.path), Math.max(20, cols - 42))} ${UI.fgMuted}(${item.safetyReasons.join(", ")})${UI.reset}`);
+        }
+        if (confirmWorktreeTargets.length > maxPreviewItems) {
+          pushLine(`    ${UI.fgMuted}… and ${confirmWorktreeTargets.length - maxPreviewItems} more${UI.reset}`);
+        }
+        while (frameLines.length < rows - 4)
+          pushLine("");
+        pushLine(`${UI.fgRule}${"─".repeat(cols)}${UI.reset}`);
+        if (dangerItems.length > 0) {
+          pushLine(`  ${UI.fgRisk}${UI.bold}WARNING:${UI.reset} ${dangerItems.length} item(s) have uncommitted changes or are locked.`);
+          pushLine(`  Type ${UI.bold}FORCE${UI.reset} + Enter to proceed, or Esc to cancel: ${confirmInput}_`);
+        } else {
+          pushLine(`  Press ${UI.bold}[y / Enter]${UI.reset} to confirm, or ${UI.bold}[n / Esc]${UI.reset} to cancel.`);
+          pushLine("");
+        }
       } else {
-        pushLine(`  Press ${UI.bold}[y / Enter]${UI.reset} to confirm, or ${UI.bold}[n / Esc]${UI.reset} to cancel.`);
+        const dangerItems = confirmBranchTargets.filter((r) => r.safety === "danger");
+        const checkedOutCount = confirmBranchTargets.filter((r) => r.checkedOutPath !== null).length;
         pushLine("");
+        pushLine(`  ${UI.bold}${UI.fgStrong}Confirm Branch Cleanup${UI.reset}`);
+        pushLine(`  Targets: ${UI.bold}${confirmBranchTargets.length}${UI.reset} branch(es)${sourceNote}`);
+        pushLine(`  Action:  ${UI.fgWarn}Delete local branch refs (git branch -d / -D)${UI.reset}`);
+        pushLine("");
+        const maxPreviewItems = Math.max(3, rows - 13);
+        for (const item of confirmBranchTargets.slice(0, maxPreviewItems)) {
+          const tag = item.safety === "danger" ? `${UI.fgRisk}▲ risk${UI.reset}` : item.safety === "caution" ? `${UI.fgWarn}◐ warn${UI.reset}` : `${UI.fgSafe}● safe${UI.reset}`;
+          pushLine(`    ${tag}  ${truncate(`${item.repoName}: ${item.name}`, Math.max(20, cols - 44))} ${UI.fgMuted}(${item.safetyReasons.join(", ")})${UI.reset}`);
+        }
+        if (confirmBranchTargets.length > maxPreviewItems) {
+          pushLine(`    ${UI.fgMuted}… and ${confirmBranchTargets.length - maxPreviewItems} more${UI.reset}`);
+        }
+        while (frameLines.length < rows - 4)
+          pushLine("");
+        pushLine(`${UI.fgRule}${"─".repeat(cols)}${UI.reset}`);
+        if (dangerItems.length > 0) {
+          const checkedNote = checkedOutCount > 0 ? ` (${checkedOutCount} checked out will still be skipped)` : "";
+          pushLine(`  ${UI.fgRisk}${UI.bold}WARNING:${UI.reset} ${dangerItems.length} branch(es) are unmerged, protected, or checked out${checkedNote}.`);
+          pushLine(`  Type ${UI.bold}FORCE${UI.reset} + Enter to proceed, or Esc to cancel: ${confirmInput}_`);
+        } else {
+          pushLine(`  Press ${UI.bold}[y / Enter]${UI.reset} to confirm, or ${UI.bold}[n / Esc]${UI.reset} to cancel.`);
+          pushLine("");
+        }
       }
       flushFrame(frameLines, rows, cols);
       return;
@@ -2322,70 +3166,149 @@ async function runTui(options) {
     const topChromeLines = 4;
     const bottomChromeLines = 7;
     const listHeight = Math.max(4, rows - topChromeLines - bottomChromeLines);
-    const repoW = cols >= 110 ? 18 : 15;
-    const branchW = cols >= 120 ? 22 : 16;
-    const stateW = 19;
-    const ageW = 7;
-    const sizeW = 8;
-    const prefixW = 13;
-    const gapsW = 5;
-    const pathW = Math.max(14, cols - prefixW - repoW - branchW - stateW - ageW - sizeW - gapsW);
-    pushLine(`  ${UI.fgMuted}SEL RISK   ${padRight("REPO", repoW)} ${padRight("BRANCH", branchW)} ${padRight("STATE", stateW)} ${padRight("AGE", ageW)} ${padLeft("SIZE", sizeW)} PATH${UI.reset}`);
-    if (state.cursor < state.scrollOffset)
-      state.scrollOffset = state.cursor;
-    if (state.cursor >= state.scrollOffset + listHeight) {
-      state.scrollOffset = state.cursor - listHeight + 1;
+    if (currentState.cursor < currentState.scrollOffset) {
+      currentState.scrollOffset = currentState.cursor;
     }
-    const rangeBounds = getVisualRangeBounds(state.visualAnchor, state.cursor, state.visibleRecords.length);
-    if (state.visibleRecords.length === 0) {
-      pushLine("");
-      pushLine(`  ${UI.fgMuted}No worktrees match the current filter.${UI.reset}`);
-      for (let i = 2;i < listHeight; i++)
+    if (currentState.cursor >= currentState.scrollOffset + listHeight) {
+      currentState.scrollOffset = currentState.cursor - listHeight + 1;
+    }
+    const rangeBounds = getVisualRangeBounds(currentState.visualAnchor, currentState.cursor, currentState.visibleRecords.length);
+    if (mode === "worktrees") {
+      const repoW = cols >= 110 ? 18 : 15;
+      const branchW = cols >= 120 ? 22 : 16;
+      const stateW = 19;
+      const ageW = 7;
+      const sizeW = 8;
+      const prefixW = 13;
+      const gapsW = 5;
+      const pathW = Math.max(14, cols - prefixW - repoW - branchW - stateW - ageW - sizeW - gapsW);
+      pushLine(`  ${UI.fgMuted}SEL RISK   ${padRight("REPO", repoW)} ${padRight("BRANCH", branchW)} ${padRight("STATE", stateW)} ${padRight("AGE", ageW)} ${padLeft("SIZE", sizeW)} PATH${UI.reset}`);
+      if (wtState.visibleRecords.length === 0) {
         pushLine("");
-    } else {
-      for (let rowIdx = 0;rowIdx < listHeight; rowIdx++) {
-        const idx = state.scrollOffset + rowIdx;
-        if (idx >= state.visibleRecords.length) {
+        pushLine(`  ${UI.fgMuted}No worktrees match the current filter.${UI.reset}`);
+        for (let i = 2;i < listHeight; i++)
           pushLine("");
-          continue;
+      } else {
+        for (let rowIdx = 0;rowIdx < listHeight; rowIdx++) {
+          const idx = wtState.scrollOffset + rowIdx;
+          if (idx >= wtState.visibleRecords.length) {
+            pushLine("");
+            continue;
+          }
+          const rec = wtState.visibleRecords[idx];
+          const isCursor = idx === wtState.cursor;
+          const isSelected = wtState.selectedIds.has(rec.id);
+          const inRange = rangeBounds !== null && idx >= rangeBounds.start && idx <= rangeBounds.end;
+          const cursorBar = isCursor ? `${UI.fgAccent}┃${UI.reset}` : inRange ? `${UI.fgAccent}▌${UI.reset}` : " ";
+          const checkbox = isSelected ? `${UI.fgAccent}[●]${UI.reset}` : inRange ? `${UI.fgAccent}[◆]${UI.reset}` : `${UI.fgMuted}[ ]${UI.reset}`;
+          const riskBadge = rec.safety === "safe" ? `${UI.fgSafe}● safe${UI.reset}` : rec.safety === "caution" ? `${UI.fgWarn}◐ warn${UI.reset}` : `${UI.fgRisk}▲ risk${UI.reset}`;
+          const repoCol = padRight(truncate(rec.mainRepoName, repoW), repoW);
+          const branchRaw = rec.branch ?? (rec.headSha ? `@${rec.headSha}` : "-");
+          const branchCol = padRight(truncate(branchRaw, branchW), branchW);
+          const stateCol = padRight(truncate(statusSummary(rec), stateW), stateW);
+          const ageCol = padRight(formatRelativeTime(rec.lastActiveMs), ageW);
+          const sizeStr = rec.kind === "prunable" ? "0 B" : !options.computeSize && rec.sizeBytes === null ? "-" : formatBytes(rec.sizeBytes);
+          const sizeCol = padLeft(sizeStr, sizeW);
+          const hintTag = rec.sourceHint ? ` [${rec.sourceHint}]` : "";
+          const shortPath = shortenHome(rec.path);
+          const pathBudget = Math.max(8, pathW - hintTag.length);
+          const pathDisplay = `${truncateMiddle(shortPath, pathBudget)}${hintTag ? `${UI.fgMuted}${hintTag}${UI.reset}` : ""}`;
+          const line = `${cursorBar} ${checkbox} ${riskBadge} ${isCursor ? UI.fgStrong : UI.fgText}${repoCol} ${branchCol} ${UI.fgMuted}${stateCol}${UI.reset} ${isCursor ? UI.fgStrong : UI.fgText}${ageCol} ${sizeCol} ${pathDisplay}`;
+          const rowBg = isCursor ? UI.bgCursor : inRange ? UI.bgRange : undefined;
+          pushLine(line, rowBg);
         }
-        const rec = state.visibleRecords[idx];
-        const isCursor = idx === state.cursor;
-        const isSelected = state.selectedIds.has(rec.id);
-        const inRange = rangeBounds !== null && idx >= rangeBounds.start && idx <= rangeBounds.end;
-        const cursorBar = isCursor ? `${UI.fgAccent}┃${UI.reset}` : inRange ? `${UI.fgAccent}▌${UI.reset}` : " ";
-        const checkbox = isSelected ? `${UI.fgAccent}[●]${UI.reset}` : inRange ? `${UI.fgAccent}[◆]${UI.reset}` : `${UI.fgMuted}[ ]${UI.reset}`;
-        const riskBadge = rec.safety === "safe" ? `${UI.fgSafe}● safe${UI.reset}` : rec.safety === "caution" ? `${UI.fgWarn}◐ warn${UI.reset}` : `${UI.fgRisk}▲ risk${UI.reset}`;
-        const repoCol = padRight(truncate(rec.mainRepoName, repoW), repoW);
-        const branchRaw = rec.branch ?? (rec.headSha ? `@${rec.headSha}` : "-");
-        const branchCol = padRight(truncate(branchRaw, branchW), branchW);
-        const stateCol = padRight(truncate(statusSummary(rec), stateW), stateW);
-        const ageCol = padRight(formatRelativeTime(rec.lastActiveMs), ageW);
-        const sizeStr = rec.kind === "prunable" ? "0 B" : !options.computeSize && rec.sizeBytes === null ? "-" : formatBytes(rec.sizeBytes);
-        const sizeCol = padLeft(sizeStr, sizeW);
-        const hintTag = rec.sourceHint ? ` [${rec.sourceHint}]` : "";
-        const shortPath = shortenHome(rec.path);
-        const pathBudget = Math.max(8, pathW - hintTag.length);
-        const pathDisplay = `${truncateMiddle(shortPath, pathBudget)}${hintTag ? `${UI.fgMuted}${hintTag}${UI.reset}` : ""}`;
-        const line = `${cursorBar} ${checkbox} ${riskBadge} ${isCursor ? UI.fgStrong : UI.fgText}${repoCol} ${branchCol} ${UI.fgMuted}${stateCol}${UI.reset} ${isCursor ? UI.fgStrong : UI.fgText}${ageCol} ${sizeCol} ${pathDisplay}`;
-        const rowBg = isCursor ? UI.bgCursor : inRange ? UI.bgRange : undefined;
-        pushLine(line, rowBg);
       }
-    }
-    pushLine(`${UI.fgRule}${"─".repeat(cols)}${UI.reset}`);
-    const current = state.visibleRecords[state.cursor];
-    if (current) {
-      const pos = `${state.cursor + 1}/${state.visibleRecords.length}`;
-      const tierText = current.safety === "safe" ? `${UI.fgSafe}● safe${UI.reset}` : current.safety === "caution" ? `${UI.fgWarn}◐ warn${UI.reset}` : `${UI.fgRisk}▲ risk${UI.reset}`;
-      pushLine(`  ${UI.bold}${UI.fgAccent}Inspector${UI.reset} ${UI.fgMuted}[${pos}]${UI.reset}  ${tierText} ${UI.fgMuted}· ${current.safetyReasons.join(", ")}${UI.reset}`);
-      pushLine(`  ${UI.fgMuted}Path  ${UI.reset} ${truncateMiddle(current.path, cols - 10)}`);
-      pushLine(`  ${UI.fgMuted}Repo  ${UI.reset} ${truncateMiddle(shortenHome(current.mainRepoPath ?? "<missing>"), Math.floor(cols * 0.42))}  ${UI.fgMuted}Branch${UI.reset} ${truncate(current.branch ?? "(detached)", 24)}${current.headSha ? ` (${current.headSha})` : ""}  ${UI.fgMuted}Kind${UI.reset} ${current.kind}`);
-      pushLine(`  ${UI.fgMuted}Commit${UI.reset} ${truncate(current.lastCommitSubject ?? "-", Math.floor(cols * 0.42))}  ${UI.fgMuted}Gitdir${UI.reset} ${truncateMiddle(shortenHome(current.gitdir ?? "-"), Math.max(16, Math.floor(cols * 0.35)))}`);
+      pushLine(`${UI.fgRule}${"─".repeat(cols)}${UI.reset}`);
+      const current = wtState.visibleRecords[wtState.cursor];
+      if (current) {
+        const pos = `${wtState.cursor + 1}/${wtState.visibleRecords.length}`;
+        const tierText = current.safety === "safe" ? `${UI.fgSafe}● safe${UI.reset}` : current.safety === "caution" ? `${UI.fgWarn}◐ warn${UI.reset}` : `${UI.fgRisk}▲ risk${UI.reset}`;
+        pushLine(`  ${UI.bold}${UI.fgAccent}Inspector${UI.reset} ${UI.fgMuted}[${pos}]${UI.reset}  ${tierText} ${UI.fgMuted}· ${current.safetyReasons.join(", ")}${UI.reset}`);
+        pushLine(`  ${UI.fgMuted}Path  ${UI.reset} ${truncateMiddle(current.path, cols - 10)}`);
+        pushLine(`  ${UI.fgMuted}Repo  ${UI.reset} ${truncateMiddle(shortenHome(current.mainRepoPath ?? "<missing>"), Math.floor(cols * 0.42))}  ${UI.fgMuted}Branch${UI.reset} ${truncate(current.branch ?? "(detached)", 24)}${current.headSha ? ` (${current.headSha})` : ""}  ${UI.fgMuted}Kind${UI.reset} ${current.kind}`);
+        pushLine(`  ${UI.fgMuted}Commit${UI.reset} ${truncate(current.lastCommitSubject ?? "-", Math.floor(cols * 0.42))}  ${UI.fgMuted}Gitdir${UI.reset} ${truncateMiddle(shortenHome(current.gitdir ?? "-"), Math.max(16, Math.floor(cols * 0.35)))}`);
+      } else {
+        pushLine(`  ${UI.fgMuted}No worktree selected.${UI.reset}`);
+        pushLine("");
+        pushLine("");
+        pushLine("");
+      }
     } else {
-      pushLine(`  ${UI.fgMuted}No worktree selected.${UI.reset}`);
-      pushLine("");
-      pushLine("");
-      pushLine("");
+      const repoW = cols >= 110 ? 18 : 15;
+      const branchW = cols >= 120 ? 28 : 20;
+      const stateW = 19;
+      const ageW = 7;
+      const prefixW = 13;
+      const gapsW = 4;
+      const extraW = Math.max(16, cols - prefixW - repoW - branchW - stateW - ageW - gapsW);
+      pushLine(`  ${UI.fgMuted}SEL RISK   ${padRight("REPO", repoW)} ${padRight("BRANCH", branchW)} ${padRight("STATE", stateW)} ${padRight("AGE", ageW)} UPSTREAM / COMMIT${UI.reset}`);
+      if (brState.visibleRecords.length === 0) {
+        pushLine("");
+        pushLine(`  ${UI.fgMuted}No local branches match the current filter.${UI.reset}`);
+        for (let i = 2;i < listHeight; i++)
+          pushLine("");
+      } else {
+        for (let rowIdx = 0;rowIdx < listHeight; rowIdx++) {
+          const idx = brState.scrollOffset + rowIdx;
+          if (idx >= brState.visibleRecords.length) {
+            pushLine("");
+            continue;
+          }
+          const rec = brState.visibleRecords[idx];
+          const isCursor = idx === brState.cursor;
+          const isSelected = brState.selectedIds.has(rec.id);
+          const inRange = rangeBounds !== null && idx >= rangeBounds.start && idx <= rangeBounds.end;
+          const cursorBar = isCursor ? `${UI.fgAccent}┃${UI.reset}` : inRange ? `${UI.fgAccent}▌${UI.reset}` : " ";
+          const checkbox = isSelected ? `${UI.fgAccent}[●]${UI.reset}` : inRange ? `${UI.fgAccent}[◆]${UI.reset}` : `${UI.fgMuted}[ ]${UI.reset}`;
+          const riskBadge = rec.safety === "safe" ? `${UI.fgSafe}● safe${UI.reset}` : rec.safety === "caution" ? `${UI.fgWarn}◐ warn${UI.reset}` : `${UI.fgRisk}▲ risk${UI.reset}`;
+          const repoCol = padRight(truncate(rec.repoName, repoW), repoW);
+          const branchCol = padRight(truncate(rec.name, branchW), branchW);
+          const stateCol = padRight(truncate(branchStatusSummary(rec), stateW), stateW);
+          const ageCol = padRight(formatRelativeTime(rec.lastActiveMs), ageW);
+          const upstreamLabel = rec.upstream ? `${rec.upstream}${rec.upstreamGone ? " [gone]" : ""}` : "";
+          const subjectLabel = rec.lastCommitSubject ?? "";
+          let extraDisplay = "";
+          if (upstreamLabel && subjectLabel) {
+            const combined = `${upstreamLabel} · ${subjectLabel}`;
+            extraDisplay = truncate(combined, extraW);
+          } else {
+            extraDisplay = truncate(upstreamLabel || subjectLabel || "-", extraW);
+          }
+          const line = `${cursorBar} ${checkbox} ${riskBadge} ${isCursor ? UI.fgStrong : UI.fgText}${repoCol} ${branchCol} ${UI.fgMuted}${stateCol}${UI.reset} ${isCursor ? UI.fgStrong : UI.fgText}${ageCol} ${UI.fgMuted}${extraDisplay}`;
+          const rowBg = isCursor ? UI.bgCursor : inRange ? UI.bgRange : undefined;
+          pushLine(line, rowBg);
+        }
+      }
+      pushLine(`${UI.fgRule}${"─".repeat(cols)}${UI.reset}`);
+      const current = brState.visibleRecords[brState.cursor];
+      if (current) {
+        const pos = `${brState.cursor + 1}/${brState.visibleRecords.length}`;
+        const tierText = current.safety === "safe" ? `${UI.fgSafe}● safe${UI.reset}` : current.safety === "caution" ? `${UI.fgWarn}◐ warn${UI.reset}` : `${UI.fgRisk}▲ risk${UI.reset}`;
+        const mergedText = current.merged === true ? current.mergedInto ?? "yes" : current.merged === false ? "no" : "unknown";
+        const trackParts = [];
+        if (current.upstreamGone)
+          trackParts.push("gone");
+        else {
+          if (current.upstreamAhead)
+            trackParts.push(`ahead ${current.upstreamAhead}`);
+          if (current.upstreamBehind)
+            trackParts.push(`behind ${current.upstreamBehind}`);
+        }
+        const upstreamDisplay = current.upstream ? `${current.upstream}${trackParts.length > 0 ? ` (${trackParts.join(", ")})` : ""}` : "none";
+        pushLine(`  ${UI.bold}${UI.fgAccent}Inspector${UI.reset} ${UI.fgMuted}[${pos}]${UI.reset}  ${tierText} ${UI.fgMuted}· ${current.safetyReasons.join(", ")}${UI.reset}`);
+        pushLine(`  ${UI.fgMuted}Branch${UI.reset} ${truncate(current.name, Math.floor(cols * 0.42))}${current.headSha ? ` (${current.headSha})` : ""}  ${UI.fgMuted}Kind${UI.reset} ${current.kind}  ${UI.fgMuted}Merged${UI.reset} ${mergedText}`);
+        pushLine(`  ${UI.fgMuted}Repo  ${UI.reset} ${truncateMiddle(shortenHome(current.repoPath), Math.floor(cols * 0.42))}  ${UI.fgMuted}Upstream${UI.reset} ${truncate(upstreamDisplay, Math.max(16, Math.floor(cols * 0.35)))}`);
+        if (current.checkedOutPath) {
+          pushLine(`  ${UI.fgMuted}WtPath${UI.reset} ${truncateMiddle(shortenHome(current.checkedOutPath), Math.floor(cols * 0.42))}  ${UI.fgMuted}Commit${UI.reset} ${truncate(current.lastCommitSubject ?? "-", Math.max(16, Math.floor(cols * 0.35)))}`);
+        } else {
+          pushLine(`  ${UI.fgMuted}Commit${UI.reset} ${truncate(current.lastCommitSubject ?? "-", cols - 10)}`);
+        }
+      } else {
+        pushLine(`  ${UI.fgMuted}No branch selected.${UI.reset}`);
+        pushLine("");
+        pushLine("");
+        pushLine("");
+      }
     }
     pushLine(`${UI.fgRule}${"─".repeat(cols)}${UI.reset}`);
     if (screen === "search") {
@@ -2394,7 +3317,7 @@ async function runTui(options) {
       const rangeCount = rangeBounds.end - rangeBounds.start + 1;
       pushLine(`  ${UI.fgAccent}${UI.bold}VISUAL (${rangeCount} in range)${UI.reset} ${UI.fgMuted}· ↑↓/jk/g/G Extend · Space/v Commit · d/↵ Clean · Esc Cancel${UI.reset}`);
     } else {
-      const help = cols >= 120 ? "↑↓/jk Move · Space Sel · v Range · J/K Step · a Safe · V All · m Repo · i Inv · A Clr · / Find · d/↵ Del · ? Help · q" : cols >= 96 ? "Space Sel · v Range · a Safe · V All · A Clr · / Find · f Flt · s Sort · d/↵ Del · ? Help · q Quit" : "Space Sel · v Rng · a Safe · V All · A Clr · / Find · d/↵ Del · ? · q";
+      const help = cols >= 120 ? "↑↓/jk Move · Space Sel · v Range · a Safe · V All · m Repo · Tab Mode · / Find · f Flt · s Sort · d/↵ Del · ? Help · q" : cols >= 96 ? "Space Sel · v Range · a Safe · Tab Mode · / Find · f Flt · s Sort · d/↵ Del · ? Help · q Quit" : "Space Sel · a Safe · Tab Mode · / Find · d/↵ Del · ? · q";
       pushLine(`  ${UI.fgMuted}${help}${UI.reset}`);
     }
     flushFrame(frameLines, rows, cols);
@@ -2407,15 +3330,31 @@ async function runTui(options) {
       resolveDone();
     };
     const enterConfirm = () => {
-      const resolved = resolveCleanTargets(state);
-      if (resolved.targets.length === 0) {
-        state.statusLine = "Nothing to clean";
-        return;
+      if (mode === "worktrees") {
+        const resolved = resolveCleanTargets(wtState);
+        if (resolved.targets.length === 0) {
+          wtState.statusLine = "Nothing to clean";
+          return;
+        }
+        confirmMode = "worktrees";
+        confirmWorktreeTargets = resolved.targets;
+        confirmBranchTargets = [];
+        confirmFromCursor = resolved.fromCursor;
+        confirmInput = "";
+        screen = "confirm";
+      } else {
+        const resolved = resolveCleanTargets(brState);
+        if (resolved.targets.length === 0) {
+          brState.statusLine = "Nothing to clean";
+          return;
+        }
+        confirmMode = "branches";
+        confirmBranchTargets = resolved.targets;
+        confirmWorktreeTargets = [];
+        confirmFromCursor = resolved.fromCursor;
+        confirmInput = "";
+        screen = "confirm";
       }
-      confirmTargets = resolved.targets;
-      confirmFromCursor = resolved.fromCursor;
-      confirmInput = "";
-      screen = "confirm";
     };
     const onKeypress = (str, key) => {
       if (key.ctrl && key.name === "c") {
@@ -2447,54 +3386,64 @@ async function runTui(options) {
         } else if (str === "r") {
           startScan();
         } else if (key.name === "return" || key.name === "enter" || key.name === "escape" || str === " ") {
-          const removed = pruneCleanedRecords(state, cleanResults);
-          confirmTargets = [];
-          confirmFromCursor = false;
-          screen = "list";
-          state.statusLine = cleanSummary ? `Cleaned ${removed} worktree(s) · Freed ${formatBytes(cleanSummary.freedBytes)}` : "Returned to list";
+          if (cleanMode === "worktrees") {
+            const removed = pruneCleanedRecords(wtState, cleanResults);
+            confirmWorktreeTargets = [];
+            confirmFromCursor = false;
+            screen = "list";
+            wtState.statusLine = cleanSummary ? `Cleaned ${removed} worktree(s) · Freed ${formatBytes(cleanSummary.freedBytes)}` : "Returned to list";
+          } else {
+            const deleted = pruneCleanedBranches(brState, branchCleanResults);
+            confirmBranchTargets = [];
+            confirmFromCursor = false;
+            screen = "list";
+            brState.statusLine = branchCleanSummary ? `Deleted ${deleted} branch(es)` : "Returned to list";
+          }
           requestRender();
         }
         return;
       }
+      const currentState = activeState();
       if (screen === "search") {
         if (key.name === "escape") {
-          state.searchQuery = searchQueryBeforeEdit;
-          state.visualAnchor = null;
+          currentState.searchQuery = searchQueryBeforeEdit;
+          currentState.visualAnchor = null;
           screen = "list";
-          refreshVisible();
+          refreshActiveVisible();
           requestRender();
         } else if (key.name === "return" || key.name === "enter") {
-          state.searchQuery = searchDraft.trim();
-          state.visualAnchor = null;
+          currentState.searchQuery = searchDraft.trim();
+          currentState.visualAnchor = null;
           screen = "list";
-          refreshVisible();
+          refreshActiveVisible();
           requestRender();
         } else if (key.ctrl && key.name === "u") {
           searchDraft = "";
-          state.searchQuery = "";
-          state.visualAnchor = null;
-          refreshVisible();
+          currentState.searchQuery = "";
+          currentState.visualAnchor = null;
+          refreshActiveVisible();
           requestRender();
         } else if (key.name === "backspace") {
           searchDraft = searchDraft.slice(0, -1);
-          state.searchQuery = searchDraft.trim();
-          state.visualAnchor = null;
-          refreshVisible();
+          currentState.searchQuery = searchDraft.trim();
+          currentState.visualAnchor = null;
+          refreshActiveVisible();
           requestRender();
         } else if (str && !key.ctrl && !key.meta && str >= " ") {
           searchDraft += str;
-          state.searchQuery = searchDraft.trim();
-          state.visualAnchor = null;
-          refreshVisible();
+          currentState.searchQuery = searchDraft.trim();
+          currentState.visualAnchor = null;
+          refreshActiveVisible();
           requestRender();
         }
         return;
       }
       if (screen === "confirm") {
-        const hasDanger = confirmTargets.some((r) => r.dirty || r.locked);
+        const hasDanger = confirmMode === "worktrees" ? confirmWorktreeTargets.some((r) => r.dirty || r.locked) : confirmBranchTargets.some((r) => r.safety === "danger");
         if (key.name === "escape") {
           confirmInput = "";
-          confirmTargets = [];
+          confirmWorktreeTargets = [];
+          confirmBranchTargets = [];
           confirmFromCursor = false;
           screen = "list";
           requestRender();
@@ -2504,13 +3453,18 @@ async function runTui(options) {
           if (key.name === "return" || key.name === "enter") {
             if (confirmInput.trim() === "FORCE") {
               confirmInput = "";
-              startClean(confirmTargets, true);
+              if (confirmMode === "worktrees") {
+                startWorktreeClean(confirmWorktreeTargets, true);
+              } else {
+                startBranchClean(confirmBranchTargets, true);
+              }
             } else {
               confirmInput = "";
-              confirmTargets = [];
+              confirmWorktreeTargets = [];
+              confirmBranchTargets = [];
               confirmFromCursor = false;
               screen = "list";
-              state.statusLine = "Cancelled: confirmation did not match FORCE.";
+              currentState.statusLine = "Cancelled: confirmation did not match FORCE.";
               requestRender();
             }
           } else if (key.name === "backspace") {
@@ -2522,9 +3476,14 @@ async function runTui(options) {
           }
         } else {
           if (str === "y" || str === "Y" || key.name === "return" || key.name === "enter") {
-            startClean(confirmTargets, false);
+            if (confirmMode === "worktrees") {
+              startWorktreeClean(confirmWorktreeTargets, false);
+            } else {
+              startBranchClean(confirmBranchTargets, false);
+            }
           } else if (str === "n" || str === "N") {
-            confirmTargets = [];
+            confirmWorktreeTargets = [];
+            confirmBranchTargets = [];
             confirmFromCursor = false;
             screen = "list";
             requestRender();
@@ -2541,156 +3500,186 @@ async function runTui(options) {
         requestRender();
         return;
       }
+      if (key.name === "tab") {
+        switchMode(mode === "worktrees" ? "branches" : "worktrees");
+        return;
+      }
+      if (str === "1") {
+        switchMode("worktrees");
+        return;
+      }
+      if (str === "2") {
+        switchMode("branches");
+        return;
+      }
       if (key.name === "escape") {
-        if (state.visualAnchor !== null) {
-          state.visualAnchor = null;
-          state.statusLine = "Cancelled range selection";
+        if (currentState.visualAnchor !== null) {
+          currentState.visualAnchor = null;
+          currentState.statusLine = "Cancelled range selection";
           requestRender();
-        } else if (state.searchQuery) {
-          state.searchQuery = "";
-          refreshVisible();
+        } else if (currentState.searchQuery) {
+          currentState.searchQuery = "";
+          refreshActiveVisible();
           requestRender();
         }
         return;
       }
       if (key.shift && key.name === "up" || str === "K") {
-        stepSelect(state, -1);
+        stepSelect(currentState, -1);
         requestRender();
         return;
       }
       if (key.shift && key.name === "down" || str === "J") {
-        stepSelect(state, 1);
+        stepSelect(currentState, 1);
         requestRender();
         return;
       }
       if (key.name === "up" || str === "k") {
-        if (state.visibleRecords.length > 0) {
-          state.cursor = Math.max(0, state.cursor - 1);
+        if (currentState.visibleRecords.length > 0) {
+          currentState.cursor = Math.max(0, currentState.cursor - 1);
           requestRender();
         }
         return;
       }
       if (key.name === "down" || str === "j") {
-        if (state.visibleRecords.length > 0) {
-          state.cursor = Math.min(state.visibleRecords.length - 1, state.cursor + 1);
+        if (currentState.visibleRecords.length > 0) {
+          currentState.cursor = Math.min(currentState.visibleRecords.length - 1, currentState.cursor + 1);
           requestRender();
         }
         return;
       }
       if (key.name === "pageup") {
-        state.cursor = Math.max(0, state.cursor - 10);
+        currentState.cursor = Math.max(0, currentState.cursor - 10);
         requestRender();
         return;
       }
       if (key.name === "pagedown") {
-        state.cursor = Math.min(Math.max(0, state.visibleRecords.length - 1), state.cursor + 10);
+        currentState.cursor = Math.min(Math.max(0, currentState.visibleRecords.length - 1), currentState.cursor + 10);
         requestRender();
         return;
       }
       if (key.name === "home" || str === "g") {
-        state.cursor = 0;
+        currentState.cursor = 0;
         requestRender();
         return;
       }
       if (key.name === "end" || str === "G") {
-        state.cursor = Math.max(0, state.visibleRecords.length - 1);
+        currentState.cursor = Math.max(0, currentState.visibleRecords.length - 1);
         requestRender();
         return;
       }
       if (str === "v") {
-        if (state.visibleRecords.length > 0) {
-          if (state.visualAnchor === null) {
-            state.visualAnchor = state.cursor;
-            state.statusLine = "Range select: move cursor, then Space/v to select or d/Enter to clean";
+        if (currentState.visibleRecords.length > 0) {
+          const itemNoun = mode === "worktrees" ? "worktree(s)" : "branch(es)";
+          if (currentState.visualAnchor === null) {
+            currentState.visualAnchor = currentState.cursor;
+            currentState.statusLine = "Range select: move cursor, then Space/v to select or d/Enter to clean";
           } else {
-            const res = commitVisualRange(state);
-            state.statusLine = `${res.selected ? "Selected" : "Deselected"} ${res.count} worktree(s) in range`;
+            const res = commitVisualRange(currentState);
+            currentState.statusLine = `${res.selected ? "Selected" : "Deselected"} ${res.count} ${itemNoun} in range`;
           }
           requestRender();
         }
         return;
       }
       if (str === " ") {
-        if (state.visualAnchor !== null) {
-          const res = commitVisualRange(state);
-          state.statusLine = `${res.selected ? "Selected" : "Deselected"} ${res.count} worktree(s) in range`;
+        if (currentState.visualAnchor !== null) {
+          const itemNoun = mode === "worktrees" ? "worktree(s)" : "branch(es)";
+          const res = commitVisualRange(currentState);
+          currentState.statusLine = `${res.selected ? "Selected" : "Deselected"} ${res.count} ${itemNoun} in range`;
           requestRender();
           return;
         }
-        const current = state.visibleRecords[state.cursor];
+        const current = currentState.visibleRecords[currentState.cursor];
         if (current) {
-          if (state.selectedIds.has(current.id))
-            state.selectedIds.delete(current.id);
+          if (currentState.selectedIds.has(current.id))
+            currentState.selectedIds.delete(current.id);
           else
-            state.selectedIds.add(current.id);
-          if (state.cursor < state.visibleRecords.length - 1)
-            state.cursor++;
+            currentState.selectedIds.add(current.id);
+          if (currentState.cursor < currentState.visibleRecords.length - 1)
+            currentState.cursor++;
           requestRender();
         }
         return;
       }
       if (key.ctrl && key.name === "a" || str === "V") {
-        const res = toggleAllVisible(state);
-        state.statusLine = res.count === 0 ? "No visible worktrees" : `${res.selected ? "Selected" : "Deselected"} ${res.count} visible worktree(s)`;
+        const res = toggleAllVisible(currentState);
+        const itemNoun = mode === "worktrees" ? "worktree" : "branch";
+        currentState.statusLine = res.count === 0 ? `No visible ${mode}` : `${res.selected ? "Selected" : "Deselected"} ${res.count} visible ${itemNoun}(s)`;
         requestRender();
         return;
       }
       if (str === "a") {
-        const added = selectSafeVisible(state);
-        state.statusLine = added > 0 ? `Selected ${added} safe worktree(s)` : "No additional safe worktrees in current view";
+        const added = selectSafeVisible(currentState);
+        const itemNoun = mode === "worktrees" ? "worktree" : "branch";
+        currentState.statusLine = added > 0 ? `Selected ${added} safe ${itemNoun}(s)` : `No additional safe ${mode} in current view`;
         requestRender();
         return;
       }
       if (str === "i") {
-        const count = invertVisibleSelection(state);
-        state.statusLine = `Inverted selection in view (${count} selected)`;
+        const count = invertVisibleSelection(currentState);
+        currentState.statusLine = `Inverted selection in view (${count} selected)`;
         requestRender();
         return;
       }
       if (str === "m") {
-        const res = toggleRepoVisible(state);
+        const res = toggleRepoVisible(currentState);
         if (res) {
-          state.statusLine = `${res.selected ? "Selected" : "Deselected"} ${res.count} item(s) in ${res.repoName}`;
+          currentState.statusLine = `${res.selected ? "Selected" : "Deselected"} ${res.count} item(s) in ${res.repoName}`;
           requestRender();
         }
         return;
       }
       if (str === "A") {
-        state.selectedIds.clear();
-        state.visualAnchor = null;
-        state.statusLine = "Cleared selection";
+        currentState.selectedIds.clear();
+        currentState.visualAnchor = null;
+        currentState.statusLine = "Cleared selection";
         requestRender();
         return;
       }
       if (str === "f") {
-        const nextIdx = (FILTER_ORDER.indexOf(state.filterMode) + 1) % FILTER_ORDER.length;
-        state.filterMode = FILTER_ORDER[nextIdx];
-        state.visualAnchor = null;
-        refreshVisible();
+        if (mode === "worktrees") {
+          const nextIdx = (FILTER_ORDER.indexOf(wtState.filterMode) + 1) % FILTER_ORDER.length;
+          wtState.filterMode = FILTER_ORDER[nextIdx];
+          wtState.visualAnchor = null;
+          refreshVisibleState(wtState);
+        } else {
+          const nextIdx = (BRANCH_FILTER_ORDER.indexOf(brState.filterMode) + 1) % BRANCH_FILTER_ORDER.length;
+          brState.filterMode = BRANCH_FILTER_ORDER[nextIdx];
+          brState.visualAnchor = null;
+          refreshBranchVisibleState(brState);
+        }
         requestRender();
         return;
       }
       if (str === "s") {
-        const nextIdx = (SORT_ORDER.indexOf(state.sortField) + 1) % SORT_ORDER.length;
-        state.sortField = SORT_ORDER[nextIdx];
-        state.visualAnchor = null;
-        refreshVisible();
+        if (mode === "worktrees") {
+          const nextIdx = (SORT_ORDER.indexOf(wtState.sortField) + 1) % SORT_ORDER.length;
+          wtState.sortField = SORT_ORDER[nextIdx];
+          wtState.visualAnchor = null;
+          refreshVisibleState(wtState);
+        } else {
+          const nextIdx = (BRANCH_SORT_ORDER.indexOf(brState.sortField) + 1) % BRANCH_SORT_ORDER.length;
+          brState.sortField = BRANCH_SORT_ORDER[nextIdx];
+          brState.visualAnchor = null;
+          refreshBranchVisibleState(brState);
+        }
         requestRender();
         return;
       }
       if (str === "/") {
-        searchQueryBeforeEdit = state.searchQuery;
-        searchDraft = state.searchQuery;
+        searchQueryBeforeEdit = currentState.searchQuery;
+        searchDraft = currentState.searchQuery;
         screen = "search";
         requestRender();
         return;
       }
-      if (str === "t") {
+      if (str === "t" && mode === "worktrees") {
         trashMode = !trashMode;
         requestRender();
         return;
       }
-      if (str === "b") {
+      if (str === "b" && mode === "worktrees") {
         deleteBranches = !deleteBranches;
         requestRender();
         return;
@@ -2698,7 +3687,7 @@ async function runTui(options) {
       if (str === "c") {
         activeTheme = activeTheme === "dark" ? "light" : "dark";
         UI = getTuiPalette(activeTheme);
-        state.statusLine = `Theme: ${activeTheme}`;
+        currentState.statusLine = `Theme: ${activeTheme}`;
         requestRender();
         return;
       }
@@ -2781,9 +3770,21 @@ var VALID_FILTERS = new Set([
   "orphan"
 ]);
 var VALID_SORTS = new Set(["safety", "size", "age", "repo", "path"]);
+var VALID_BRANCH_FILTERS = new Set([
+  "all",
+  "safe",
+  "caution",
+  "danger",
+  "merged",
+  "gone",
+  "unmerged",
+  "checked-out"
+]);
+var VALID_BRANCH_SORTS = new Set(["safety", "age", "repo", "name"]);
 function parseCliArgs(argv) {
   const parsed = {
     command: "tui",
+    branchAction: "tui",
     positionals: [],
     roots: [],
     excludes: [],
@@ -2793,11 +3794,10 @@ function parseCliArgs(argv) {
     dryRun: false,
     yes: false,
     onlySafe: false,
-    filter: "all",
-    sort: "safety",
     pauseMs: 50
   };
   let commandSet = false;
+  let branchActionSet = false;
   const takeValue = (idx, flag) => {
     const val = argv[idx + 1];
     if (val === undefined || val.startsWith("-")) {
@@ -2819,6 +3819,21 @@ function parseCliArgs(argv) {
       if (arg === "scan" || arg === "clean" || arg === "config" || arg === "tui") {
         parsed.command = arg;
         commandSet = true;
+        continue;
+      }
+      if (arg === "branches" || arg === "branch") {
+        parsed.command = "branches";
+        commandSet = true;
+        continue;
+      }
+      if (arg === "help") {
+        parsed.command = "help";
+        return parsed;
+      }
+    } else if (parsed.command === "branches" && !branchActionSet && !arg.startsWith("-")) {
+      if (arg === "tui" || arg === "scan" || arg === "clean") {
+        parsed.branchAction = arg;
+        branchActionSet = true;
         continue;
       }
       if (arg === "help") {
@@ -2863,16 +3878,10 @@ function parseCliArgs(argv) {
       i = next;
     } else if (arg === "--filter") {
       const [val, next] = takeValue(i, arg);
-      if (!VALID_FILTERS.has(val)) {
-        throw new Error(`Invalid --filter "${val}". Expected: ${Array.from(VALID_FILTERS).join(", ")}`);
-      }
       parsed.filter = val;
       i = next;
     } else if (arg === "--sort") {
       const [val, next] = takeValue(i, arg);
-      if (!VALID_SORTS.has(val)) {
-        throw new Error(`Invalid --sort "${val}". Expected: ${Array.from(VALID_SORTS).join(", ")}`);
-      }
       parsed.sort = val;
       i = next;
     } else if (arg === "--match" || arg === "-m") {
@@ -2899,32 +3908,50 @@ function parseCliArgs(argv) {
       parsed.positionals.push(arg);
     }
   }
+  if (parsed.command === "branches") {
+    if (parsed.filter && !VALID_BRANCH_FILTERS.has(parsed.filter)) {
+      throw new Error(`Invalid --filter "${parsed.filter}" for branches. Expected: ${Array.from(VALID_BRANCH_FILTERS).join(", ")}`);
+    }
+    if (parsed.sort && !VALID_BRANCH_SORTS.has(parsed.sort)) {
+      throw new Error(`Invalid --sort "${parsed.sort}" for branches. Expected: ${Array.from(VALID_BRANCH_SORTS).join(", ")}`);
+    }
+  } else {
+    if (parsed.filter && !VALID_FILTERS.has(parsed.filter)) {
+      throw new Error(`Invalid --filter "${parsed.filter}". Expected: ${Array.from(VALID_FILTERS).join(", ")}`);
+    }
+    if (parsed.sort && !VALID_SORTS.has(parsed.sort)) {
+      throw new Error(`Invalid --sort "${parsed.sort}". Expected: ${Array.from(VALID_SORTS).join(", ")}`);
+    }
+  }
   return parsed;
 }
 function printHelp() {
-  console.log(`wtsweep v${VERSION} — Scan, inspect, and safely clean hidden git worktrees
+  console.log(`wtsweep v${VERSION} — Scan, inspect, and safely clean hidden git worktrees & local branches
 
 Usage:
-  wtsweep [tui] [options]          Launch interactive TUI (default in TTY)
-  wtsweep scan [options]           Scan and print discovered worktrees
-  wtsweep clean [options]          Clean matching worktrees non-interactively
-  wtsweep config <action>          Manage ~/.config/wtsweep/config.json
+  wtsweep [tui] [options]                Launch interactive TUI (default in TTY)
+  wtsweep scan [options]                 Scan and print discovered worktrees
+  wtsweep clean [options]                Clean matching worktrees non-interactively
+  wtsweep branches [tui|scan|clean]      Manage & clean local git branches across repos
+  wtsweep config <action>                Manage ~/.config/wtsweep/config.json
 
 Options:
   -r, --root <dir>                 Scan root directory (repeatable; overrides defaults)
   -x, --exclude <name-or-path>     Extra directory name or path prefix to skip (repeatable)
       --max-depth <n>              Max directory traversal depth (default: 12)
       --no-size                    Skip disk usage estimation for faster scans
-      --filter <mode>              all | safe | caution | danger | dirty | prunable | orphan
-      --sort <field>               safety | size | age | repo | path
+      --filter <mode>              Worktrees: all | safe | caution | danger | dirty | prunable | orphan
+                                   Branches:  all | safe | caution | danger | merged | gone | unmerged | checked-out
+      --sort <field>               Worktrees: safety | size | age | repo | path
+                                   Branches:  safety | age | repo | name
       --theme <mode>               auto | dark | light (default: auto)
   -m, --match <text>               Case-insensitive substring match on path/repo/branch
       --older-than <duration>      Only include items older than e.g. 12h, 7d, 2w
       --only-safe                  Alias for --filter safe
       --trash                      Move removed directories to OS Trash (O(1) on same disk)
-      --delete-branches            Delete merged local branches after cleanup (git branch -d)
-  -f, --force                      Allow deleting dirty or locked worktrees
-  -n, --dry-run                    Preview cleanup without modifying disk
+      --delete-branches            Delete merged local branches after worktree cleanup (git branch -d)
+  -f, --force                      Allow deleting dirty/locked worktrees or unmerged/protected branches
+  -n, --dry-run                    Preview cleanup without modifying disk/refs
   -y, --yes                        Confirm non-interactive deletion
       --pause-ms <ms>              Yield pause between deletions (default: 50)
       --json                       Output JSON
@@ -2964,13 +3991,47 @@ async function runScan(args) {
       throw new Error(`Invalid duration "${args.olderThan}". Example: 12h, 7d, 2w`);
     }
   }
-  const mode = args.onlySafe ? "safe" : args.filter;
+  const mode = args.onlySafe ? "safe" : args.filter ?? "all";
+  const sort = args.sort ?? "safety";
   const filtered = filterRecords(inspected, {
     mode,
     query: args.match,
     olderThanMs
   });
-  return sortRecords(filtered, args.sort);
+  return sortRecords(filtered, sort);
+}
+async function runBranchScan(args) {
+  const config = loadConfig();
+  const roots = resolveEffectiveRoots(args.roots, config);
+  const excludes = [...config.excludes, ...args.excludes];
+  const maxDepth = args.maxDepth ?? config.maxDepth;
+  const repos = await discoverRepositories({
+    roots,
+    excludes,
+    maxDepth,
+    concurrency: config.scanConcurrency
+  });
+  const inspected = await inspectBranches(repos, {
+    concurrency: config.scanConcurrency
+  });
+  let olderThanMs = null;
+  if (args.olderThan) {
+    olderThanMs = parseDurationMs(args.olderThan);
+    if (olderThanMs === null) {
+      throw new Error(`Invalid duration "${args.olderThan}". Example: 12h, 7d, 2w`);
+    }
+  }
+  const mode = args.onlySafe ? "safe" : args.filter ?? "all";
+  const sort = args.sort ?? "safety";
+  const filtered = filterBranches(inspected, {
+    mode,
+    query: args.match,
+    olderThanMs
+  });
+  return sortBranches(filtered, sort);
+}
+function resolveThemeHint(args, config) {
+  return args.theme === "dark" || args.theme === "light" ? args.theme : config.theme === "dark" || config.theme === "light" ? config.theme : undefined;
 }
 async function handleConfigCommand(positionals) {
   const action = positionals[0] ?? "show";
@@ -2987,7 +4048,7 @@ async function handleConfigCommand(positionals) {
       const target = positionals[1];
       if (!target)
         throw new Error("Usage: wtsweep config add-root <dir>");
-      const abs = path6.resolve(expandHome(target));
+      const abs = path7.resolve(expandHome(target));
       if (!config.roots.includes(abs))
         config.roots.push(abs);
       saveConfig(config, configPath);
@@ -2998,7 +4059,7 @@ async function handleConfigCommand(positionals) {
       const target = positionals[1];
       if (!target)
         throw new Error("Usage: wtsweep config rm-root <dir>");
-      const abs = path6.resolve(expandHome(target));
+      const abs = path7.resolve(expandHome(target));
       config.roots = config.roots.filter((r) => r !== abs && r !== target);
       saveConfig(config, configPath);
       console.log(`Removed root: ${abs}`);
@@ -3071,6 +4132,74 @@ async function main(argv) {
       return;
     }
     const config = loadConfig();
+    if (args.command === "branches") {
+      if (args.branchAction === "tui" && process.stdin.isTTY && process.stdout.isTTY && !args.json) {
+        const roots = resolveEffectiveRoots(args.roots, config);
+        const excludes = [...config.excludes, ...args.excludes];
+        if (args.maxDepth !== undefined) {
+          config.maxDepth = args.maxDepth;
+        }
+        await runTui({
+          roots,
+          excludes,
+          config,
+          initialTrash: args.trash ?? config.defaultTrash,
+          initialDeleteBranches: args.deleteBranches ?? config.defaultDeleteBranches,
+          computeSize: !args.noSize,
+          theme: args.theme ?? config.theme,
+          initialMode: "branches"
+        });
+        return;
+      }
+      if (args.branchAction === "scan" || args.branchAction === "tui" && (!process.stdout.isTTY || args.json)) {
+        const records = await runBranchScan(args);
+        if (args.json) {
+          console.log(JSON.stringify(records, null, 2));
+        } else {
+          console.log(formatBranchTable(records, resolveThemeHint(args, config)));
+        }
+        return;
+      }
+      if (args.branchAction === "clean") {
+        const targets = await runBranchScan(args);
+        if (targets.length === 0) {
+          if (args.json) {
+            console.log(JSON.stringify({ deletedCount: 0, skippedCount: 0, failedCount: 0, results: [] }, null, 2));
+          } else {
+            console.log("No matching local branches to clean.");
+          }
+          return;
+        }
+        if (!args.dryRun && !args.yes) {
+          console.log(formatBranchTable(targets, resolveThemeHint(args, config)));
+          console.error("\nRefusing to delete without --yes (or pass --dry-run to preview, or run `wtsweep branches` without arguments for interactive TUI).");
+          process.exitCode = 2;
+          return;
+        }
+        const summary = await cleanBranches(targets, {
+          force: args.force,
+          dryRun: args.dryRun,
+          pauseBetweenMs: args.pauseMs,
+          onProgress: args.json ? undefined : (ev) => {
+            if (ev.type === "finish") {
+              const r = ev.result;
+              const extra = r.message ? ` (${r.message})` : "";
+              console.log(`[${ev.index}/${ev.total}] ${r.status.toUpperCase()} ${r.record.repoName}:${r.record.name} via ${r.method}${extra}`);
+            }
+          }
+        });
+        if (args.json) {
+          console.log(JSON.stringify(summary, null, 2));
+        } else {
+          console.log(`
+Summary: ${args.dryRun ? "would delete" : "deleted"} ${summary.deletedCount}, skipped ${summary.skippedCount}, failed ${summary.failedCount}`);
+        }
+        if (summary.failedCount > 0) {
+          process.exitCode = 1;
+        }
+        return;
+      }
+    }
     if (args.command === "tui" && process.stdin.isTTY && process.stdout.isTTY && !args.json) {
       const roots = resolveEffectiveRoots(args.roots, config);
       const excludes = [...config.excludes, ...args.excludes];
@@ -3093,8 +4222,7 @@ async function main(argv) {
       if (args.json) {
         console.log(JSON.stringify(records, null, 2));
       } else {
-        const themeHint = args.theme === "dark" || args.theme === "light" ? args.theme : config.theme === "dark" || config.theme === "light" ? config.theme : undefined;
-        console.log(formatTable(records, themeHint));
+        console.log(formatTable(records, resolveThemeHint(args, config)));
       }
       return;
     }

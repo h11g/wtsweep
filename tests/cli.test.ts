@@ -74,4 +74,67 @@ describe("CLI entry (Bun & Node compatibility)", () => {
       expect(dryParsed.removedCount).toBe(1);
     }
   }, 15_000);
+
+  test("branches scan and clean subcommands work identically under bun and node", () => {
+    const sandbox = makeTempDir("wtsweep-cli-br-");
+    const repo = path.join(sandbox, "repo");
+    mkdirSync(repo, { recursive: true });
+    git(repo, "init", "-b", "main");
+    git(repo, "config", "user.email", "test@example.com");
+    git(repo, "config", "user.name", "Test User");
+    writeFileSync(path.join(repo, "a.txt"), "1\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-m", "init");
+
+    git(repo, "branch", "feat/merged-cli");
+    git(repo, "checkout", "-b", "feat/unmerged-cli");
+    writeFileSync(path.join(repo, "b.txt"), "2\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-m", "unmerged");
+    git(repo, "checkout", "main");
+
+    const xdgConfig = makeTempDir("wtsweep-cfg-br-");
+    const env = { ...process.env, XDG_CONFIG_HOME: xdgConfig };
+
+    const compiledBin = path.join(projectRoot, "dist", "wtsweep");
+    const runs: Array<[string, string[]]> = [
+      ["bun", [binEntry]],
+      ["node", [binEntry]],
+    ];
+    if (existsSync(compiledBin)) runs.push([compiledBin, []]);
+
+    for (const [cmd, prefixArgs] of runs) {
+      const scanOut = execFileSync(
+        cmd,
+        [...prefixArgs, "branches", "scan", "--root", sandbox, "--json"],
+        { encoding: "utf8", env },
+      );
+      const parsed = JSON.parse(scanOut) as Array<{ name: string; safety: string }>;
+      expect(parsed.length).toBe(2);
+      expect(parsed.find((b) => b.name === "feat/merged-cli")?.safety).toBe("safe");
+      expect(parsed.find((b) => b.name === "feat/unmerged-cli")?.safety).toBe("danger");
+
+      const dryOut = execFileSync(
+        cmd,
+        [...prefixArgs, "branches", "clean", "--root", sandbox, "--only-safe", "--dry-run", "--json"],
+        { encoding: "utf8", env },
+      );
+      const dryParsed = JSON.parse(dryOut) as { deletedCount: number; skippedCount: number };
+      expect(dryParsed.deletedCount).toBe(1);
+      expect(dryParsed.skippedCount).toBe(0);
+    }
+
+    // Real clean via node on dist/cli.js
+    const cleanOut = execFileSync(
+      "node",
+      [binEntry, "branches", "clean", "--root", sandbox, "--only-safe", "--yes", "--json"],
+      { encoding: "utf8", env },
+    );
+    const cleanParsed = JSON.parse(cleanOut) as { deletedCount: number; failedCount: number };
+    expect(cleanParsed.deletedCount).toBe(1);
+    expect(cleanParsed.failedCount).toBe(0);
+    const branches = git(repo, "branch", "--list");
+    expect(branches).not.toContain("feat/merged-cli");
+    expect(branches).toContain("feat/unmerged-cli");
+  }, 15_000);
 });
